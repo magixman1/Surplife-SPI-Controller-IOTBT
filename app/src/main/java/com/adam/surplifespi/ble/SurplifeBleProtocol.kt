@@ -62,10 +62,6 @@ object SurplifeBleProtocol {
         return (sum and 0xFF).toByte()
     }
 
-    /**
-     * Variant A: Standard Zengge BLE 8-byte header
-     * [0x00, seq, 0x80, 0x00, 0x00, lenHi, lenLo, payloadLen, ...payload]
-     */
     fun wrapVariantA(payload: ByteArray, sequence: Int): ByteArray {
         val seqByte = (sequence and 0xFF).toByte()
         val len = payload.size
@@ -82,10 +78,6 @@ object SurplifeBleProtocol {
         return header + payload
     }
 
-    /**
-     * Variant B: Zengge IOTBT BLE 9-byte header (used by newer IOTBT625/LEDnetWF v4 firmware)
-     * [0x00, seq, 0x80, 0x00, 0x00, 0x00, (len+1), len, ...payload]
-     */
     fun wrapVariantB(payload: ByteArray, sequence: Int): ByteArray {
         val seqByte = (sequence and 0xFF).toByte()
         val len = payload.size
@@ -102,10 +94,6 @@ object SurplifeBleProtocol {
         return header + payload
     }
 
-    /**
-     * Variant C: Surplife IOTBT 0xEA 0x81 Direct Command Envelope
-     * [0xEA, 0x81, seq, 0x00, len, ...payload]
-     */
     fun wrapVariantC(payload: ByteArray, sequence: Int): ByteArray {
         val seqByte = (sequence and 0xFF).toByte()
         val len = payload.size
@@ -134,10 +122,6 @@ object SurplifeBleProtocol {
         }
     }
 
-    /**
-     * Comprehensive probe list that tests every known Zengge / Surplife / IOTBT625 state query & wake frame
-     * to force RX (0xFF02) to respond.
-     */
     fun buildProbeSequence(sequenceStart: Int): List<Pair<String, ByteArray>> {
         val stateQuery = byteArrayOf(0x81.toByte(), 0x8A.toByte(), 0x8B.toByte(), 0x96.toByte())
         val powerOn = byteArrayOf(0x71, 0x23, 0x0F, 0xA3.toByte())
@@ -279,7 +263,7 @@ object SurplifeBleProtocol {
             .replace(",", " ")
             .trim()
         if (cleaned.isEmpty()) return null
-        val tokens = cleaned.split(Regex("\s+"))
+        val tokens = cleaned.split(Regex("""\s+"""))
         return try {
             tokens.map { it.toInt(16).toByte() }.toByteArray()
         } catch (_: Exception) {
