@@ -20,7 +20,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.adam.surplifespi.ble.ConnectionStatus
+import com.adam.surplifespi.ble.ScannedBleDevice
 import com.adam.surplifespi.ble.SurplifeBleManager
 import com.adam.surplifespi.ble.SurplifeBleProtocol
 import com.adam.surplifespi.data.DevicePreferences
@@ -345,9 +358,10 @@ fun SurplifeControllerScreen() {
                     onPacketModeChange = { packetMode = it },
                     onApplyHardwareConfig = {
                         bleManager.applySpiHardwareConfig(pixelCount, icType, colorOrder, packetMode)
-                        if (!connectedAddress.isNullOrBlank()) {
+                        val addr = connectedAddress
+                        if (!addr.isNullOrBlank()) {
                             prefs.saveController(
-                                connectedAddress!!,
+                                addr,
                                 connectedName ?: "IOTBT625",
                                 pixelCount,
                                 colorOrder,
@@ -367,7 +381,7 @@ fun DeviceConnectionTab(
     connectionStatus: ConnectionStatus,
     connectedName: String?,
     connectedAddress: String?,
-    scannedDevices: List<com.adam.surplifespi.ble.ScannedBleDevice>,
+    scannedDevices: List<ScannedBleDevice>,
     savedAddress: String,
     savedName: String,
     gattDebugInfo: String,
@@ -790,6 +804,10 @@ fun SpiHardwareSetupTab(
     onPacketModeChange: (SurplifeBleProtocol.PacketMode) -> Unit,
     onApplyHardwareConfig: () -> Unit
 ) {
+    val packetModes = remember { SurplifeBleProtocol.PacketMode.values().toList() }
+    val colorOrders = remember { SurplifeBleProtocol.ColorOrder.values().toList() }
+    val icTypes = remember { SurplifeBleProtocol.IcType.values().toList() }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -818,7 +836,7 @@ fun SpiHardwareSetupTab(
                     Text("BLE Protocol Framing", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(SurplifeBleProtocol.PacketMode.entries) { mode ->
+                        items(packetModes) { mode ->
                             FilterChip(
                                 selected = packetMode == mode,
                                 onClick = { onPacketModeChange(mode) },
@@ -854,7 +872,7 @@ fun SpiHardwareSetupTab(
                     )
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(SurplifeBleProtocol.ColorOrder.entries) { order ->
+                        items(colorOrders) { order ->
                             FilterChip(
                                 selected = colorOrder == order,
                                 onClick = { onColorOrderChange(order) },
@@ -868,7 +886,7 @@ fun SpiHardwareSetupTab(
                     Text("Addressable LED Chipset (IC)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(SurplifeBleProtocol.IcType.entries) { ic ->
+                        items(icTypes) { ic ->
                             FilterChip(
                                 selected = icType == ic,
                                 onClick = { onIcTypeChange(ic) },

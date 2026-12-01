@@ -2,23 +2,12 @@ package com.adam.surplifespi.ble
 
 import java.util.UUID
 
-/**
- * Protocol definitions for Surplife / Zengge IOTBT625 & LEDnetWF BT SPI LED Controllers.
- * IOTBT625 modules commonly expose 0xFFE0/0xFFE1, 0xFFF0/0xFFF1, or 0xFFFF/0xFF01 and use either:
- *  - Zengge IoT Transport Framing: [0x00, seq, 0x80, 0x00, 0x00, lenHi, lenLo, payloadLen, ...payload]
- *  - Raw Zengge BLE Framing: [...payload] directly on the write characteristic
- */
 object SurplifeBleProtocol {
 
-    // Known Zengge / Surplife / IOTBT625 Service & Characteristic UUIDs in priority order
     val KNOWN_SERVICE_PAIRS: List<Pair<UUID, UUID>> = listOf(
-        // IOTBT625 / Zengge IoT primary service
         UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb") to UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb"),
-        // Zengge FFF0 variant
         UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb") to UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb"),
-        // LEDnetWF / Surplife FFFF variant
         UUID.fromString("0000ffff-0000-1000-8000-00805f9b34fb") to UUID.fromString("0000ff01-0000-1000-8000-00805f9b34fb"),
-        // Legacy MagicHome / Zengge FFE5 variant
         UUID.fromString("0000ffe5-0000-1000-8000-00805f9b34fb") to UUID.fromString("0000ffe9-0000-1000-8000-00805f9b34fb")
     )
 
@@ -74,16 +63,13 @@ object SurplifeBleProtocol {
         return (sum and 0xFF).toByte()
     }
 
-    /**
-     * Wraps a Zengge payload inside the IOTBT625 / LEDnetWF BLE transport envelope.
-     */
     fun wrapBleFrame(payload: ByteArray, sequence: Int): ByteArray {
         val seqByte = (sequence and 0xFF).toByte()
         val payloadLen = payload.size
         val header = byteArrayOf(
             0x00,
             seqByte,
-            (0x80).toByte(),
+            0x80.toByte(),
             0x00,
             0x00,
             ((payloadLen shr 8) and 0xFF).toByte(),
@@ -93,9 +79,6 @@ object SurplifeBleProtocol {
         return header + payload
     }
 
-    /**
-     * Handshake / Session Init packet used by IOTBT625 firmware after enabling notifications.
-     */
     fun buildHandshakePackets(): List<ByteArray> {
         val queryStateRaw = byteArrayOf(0x81.toByte(), 0x8A.toByte(), 0x8B.toByte(), 0x96.toByte())
         val iotbtSync = byteArrayOf(0x22, 0x22, 0x22, 0x22)
@@ -106,9 +89,6 @@ object SurplifeBleProtocol {
         )
     }
 
-    /**
-     * Power On / Off payload (Zengge 0x71 command)
-     */
     fun buildPowerPackets(turnOn: Boolean, sequence: Int, mode: PacketMode): List<ByteArray> {
         val state: Byte = if (turnOn) 0x23 else 0x24
         val raw = byteArrayOf(0x71, state, 0x0F)
@@ -116,9 +96,6 @@ object SurplifeBleProtocol {
         return formatForMode(payload, sequence, mode)
     }
 
-    /**
-     * Solid RGB Color payload (Zengge 0x31 command + IOTBT 0x41 fallback)
-     */
     fun buildSolidColorPackets(
         r: Int,
         g: Int,
@@ -142,19 +119,17 @@ object SurplifeBleProtocol {
             ColorOrder.BGR -> Triple(sb, sg, sr)
         }
 
-        // Standard Zengge 0x31 static RGB command
         val raw31 = byteArrayOf(
             0x31,
             c1.toByte(),
             c2.toByte(),
             c3.toByte(),
             0x00,
-            (0xF0).toByte(),
+            0xF0.toByte(),
             0x0F
         )
         val payload31 = raw31 + checksum(raw31)
 
-        // Alternative 8-byte Zengge RGBW command (used by some IOTBT SPI revisions)
         val raw41 = byteArrayOf(
             0x41,
             c1.toByte(),
@@ -162,7 +137,7 @@ object SurplifeBleProtocol {
             c3.toByte(),
             0x00,
             0x00,
-            (0xF0).toByte(),
+            0xF0.toByte(),
             0x0F
         )
         val payload41 = raw41 + checksum(raw41)
@@ -171,9 +146,6 @@ object SurplifeBleProtocol {
             formatForMode(payload41, sequence + 1, mode)
     }
 
-    /**
-     * Addressable SPI Effect Packet (Zengge SPI 0x61 + 0x42 Symphony Mode)
-     */
     fun buildSpiEffectPackets(
         effectId: Int,
         speedPercent: Int,
@@ -185,7 +157,6 @@ object SurplifeBleProtocol {
         val speedByte = (32 - ((speedPercent.coerceIn(1, 100) * 31) / 100)).coerceIn(1, 31).toByte()
         val brightByte = brightnessPercent.coerceIn(1, 100).toByte()
 
-        // Standard Zengge SPI 0x61
         val raw61 = byteArrayOf(
             0x61,
             clampedEffect,
@@ -195,7 +166,6 @@ object SurplifeBleProtocol {
         )
         val payload61 = raw61 + checksum(raw61)
 
-        // IOTBT625 Symphony 0x42 mode command
         val raw42 = byteArrayOf(
             0x42,
             clampedEffect,
@@ -209,9 +179,6 @@ object SurplifeBleProtocol {
             formatForMode(payload42, sequence + 1, mode)
     }
 
-    /**
-     * Configure SPI Strip Pixel Count (1..2048), IC Type, and RGB Channel Order (0x62 command)
-     */
     fun buildSpiConfigPackets(
         pixelCount: Int,
         icType: IcType,

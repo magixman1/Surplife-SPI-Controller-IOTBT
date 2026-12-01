@@ -1,7 +1,15 @@
 package com.adam.surplifespi.ble
 
 import android.annotation.SuppressLint
-import android.bluetooth.*
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -216,7 +224,6 @@ class SurplifeBleManager(private val context: Context) {
             val notifyChars = mutableListOf<BluetoothGattCharacteristic>()
             val debugLines = mutableListOf<String>()
 
-            // 1. Check known Zengge / IOTBT625 UUID pairs first
             for ((svcUuid, charUuid) in SurplifeBleProtocol.KNOWN_SERVICE_PAIRS) {
                 val svc = gatt.getService(svcUuid)
                 val ch = svc?.getCharacteristic(charUuid)
@@ -225,23 +232,22 @@ class SurplifeBleManager(private val context: Context) {
                 }
             }
 
-            // 2. Scan all non-system services for any additional writable & notify characteristics
             for (service in gatt.services) {
                 val sUuid = service.uuid.toString().lowercase()
                 if (sUuid.startsWith("00001800") || sUuid.startsWith("00001801")) continue
-                val shortSvc = sUuid.substring(4, 8).uppercase()
+                val shortSvc = if (sUuid.length >= 8) sUuid.substring(4, 8).uppercase() else sUuid
                 val charLabels = mutableListOf<String>()
 
                 for (ch in service.characteristics) {
-                    val shortCh = ch.uuid.toString().substring(4, 8).uppercase()
+                    val cUuid = ch.uuid.toString()
+                    val shortCh = if (cUuid.length >= 8) cUuid.substring(4, 8).uppercase() else cUuid
                     val props = ch.properties
-                    val flags = buildList {
-                        if (isWritable(ch)) add("W")
-                        if ((props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) add("N")
-                        if ((props and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) add("I")
-                        if ((props and BluetoothGattCharacteristic.PROPERTY_READ) != 0) add("R")
-                    }.joinToString("/")
-                    charLabels.add("$shortCh($flags)")
+                    val flagsList = mutableListOf<String>()
+                    if (isWritable(ch)) flagsList.add("W")
+                    if ((props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) flagsList.add("N")
+                    if ((props and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) flagsList.add("I")
+                    if ((props and BluetoothGattCharacteristic.PROPERTY_READ) != 0) flagsList.add("R")
+                    charLabels.add("$shortCh(${flagsList.joinToString("/")})")
 
                     if (isWritable(ch) && foundWrites.none { it.uuid == ch.uuid && it.service.uuid == service.uuid }) {
                         foundWrites.add(ch)
@@ -259,18 +265,16 @@ class SurplifeBleManager(private val context: Context) {
             _gattDebugInfo.value = if (debugLines.isEmpty()) {
                 "No custom GATT services found"
             } else {
-                debugLines.joinToString("
-")
+                debugLines.joinToString("\n")
             }
 
-            // Enable CCCD notifications on notify characteristics (critical for IOTBT625)
             enableNotificationsSequential(gatt, notifyChars, 0) {
                 if (writableCharacteristics.isNotEmpty()) {
                     _connectionStatus.value = ConnectionStatus.CONNECTED
-                    val primaryShort = writableCharacteristics.first().uuid.toString().substring(4, 8).uppercase()
+                    val firstUuid = writableCharacteristics.first().uuid.toString()
+                    val primaryShort = if (firstUuid.length >= 8) firstUuid.substring(4, 8).uppercase() else firstUuid
                     _statusMessage.value = "Connected (${_connectedDeviceName.value} • Write 0x$primaryShort)"
 
-                    // Send IOTBT625 initialization handshake
                     for (pkt in SurplifeBleProtocol.buildHandshakePackets()) {
                         enqueuePacket(pkt)
                     }
@@ -289,7 +293,7 @@ class SurplifeBleManager(private val context: Context) {
             processNextWrite()
         }
 
-        @Deprecated("Deprecated in API 33")
+        @Deprecated("Deprecated in Java")
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
@@ -357,7 +361,6 @@ class SurplifeBleManager(private val context: Context) {
         val targets = writableCharacteristics
         if (bluetoothGatt == null || targets.isEmpty()) return
 
-        // Write to primary characteristic (and secondary custom characteristic if exposed)
         for (ch in targets.take(2)) {
             writeQueue.add(ch to packet)
         }
@@ -393,7 +396,6 @@ class SurplifeBleManager(private val context: Context) {
             isWriting = false
         }
 
-        // Safety fallback in case WRITE_TYPE_NO_RESPONSE doesn't trigger callback on some stacks
         handler.postDelayed({
             if (isWriting) {
                 isWriting = false
