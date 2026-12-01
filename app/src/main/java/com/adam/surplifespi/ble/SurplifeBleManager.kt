@@ -56,7 +56,7 @@ class SurplifeBleManager(private val context: Context) {
     private val _connectedDeviceAddress = MutableStateFlow<String?>(null)
     val connectedDeviceAddress: StateFlow<String?> = _connectedDeviceAddress.asStateFlow()
 
-    private val _statusMessage = MutableStateFlow("Ready to scan for IOTBT625 / Surplife")
+    private val _statusMessage = MutableStateFlow("Ready to scan for IOTBT625")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
     private val _gattDebugInfo = MutableStateFlow("Not connected yet")
@@ -68,16 +68,24 @@ class SurplifeBleManager(private val context: Context) {
     private val _lastRxHex = MutableStateFlow("None")
     val lastRxHex: StateFlow<String> = _lastRxHex.asStateFlow()
 
+    private val _probeLog = MutableStateFlow<List<String>>(emptyList())
+    val probeLog: StateFlow<List<String>> = _probeLog.asStateFlow()
+
     private var bluetoothGatt: BluetoothGatt? = null
     private var ledWriteCharacteristic: BluetoothGattCharacteristic? = null
     private var sequenceCounter = 1
     private val handler = Handler(Looper.getMainLooper())
 
-    private val writeQueue = ConcurrentLinkedQueue<ByteArray>()
+    private val writeQueue = ConcurrentLinkedQueue<Pair<ByteArray, Int>>()
     @Volatile
     private var isWriting = false
 
     fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
+
+    private fun appendLog(line: String) {
+        val updated = (_probeLog.value + line).takeLast(14)
+        _probeLog.value = updated
+    }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -129,7 +137,7 @@ class SurplifeBleManager(private val context: Context) {
 
         _scannedDevices.value = emptyList()
         _connectionStatus.value = ConnectionStatus.SCANNING
-        _statusMessage.value = "Scanning for IOTBT625 / Surplife controllers..."
+        _statusMessage.value = "Scanning for IOTBT625..."
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -141,7 +149,7 @@ class SurplifeBleManager(private val context: Context) {
             if (_connectionStatus.value == ConnectionStatus.SCANNING) {
                 stopScan()
                 _statusMessage.value = if (_scannedDevices.value.isEmpty()) {
-                    "No devices found. Ensure USB 5V power is plugged in."
+                    "No devices found. Check 5V USB power."
                 } else {
                     "Scan complete. Tap IOTBT625 to connect."
                 }
@@ -169,6 +177,8 @@ class SurplifeBleManager(private val context: Context) {
         } ?: return
 
         disconnect(silent = true)
+        _probeLog.value = emptyList()
+        _lastRxHex.value = "None"
         _connectionStatus.value = ConnectionStatus.CONNECTING
         _connectedDeviceName.value = displayName ?: device.name ?: "IOTBT625"
         _connectedDeviceAddress.value = address
@@ -199,15 +209,17 @@ class SurplifeBleManager(private val context: Context) {
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                _statusMessage.value = "Discovering GATT services..."
+                appendLog("BLE Connected (status=$status, bond=${gatt.device.bondState})")
+                _statusMessage.value = "Requesting MTU & discovering services..."
                 gatt.requestMtu(247)
-                handler.postDelayed({ gatt.discoverServices() }, 350L)
+                handler.postDelayed({ gatt.discoverServices() }, 400L)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 ledWriteCharacteristic = null
                 writeQueue.clear()
                 isWriting = false
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
-                _statusMessage.value = "Controller disconnected"
+                _statusMessage.value = "Controller disconnected (status=$status)"
+                appendLog("BLE Disconnected (status=$status)")
             }
         }
 
@@ -217,20 +229,20 @@ class SurplifeBleManager(private val context: Context) {
                 return
             }
 
-            // Lock onto Svc 0xFFFF -> Write 0xFF01, Notify 0xFF02 (ignoring 0xFE00 OTA service!)
             val zenggeSvc = gatt.getService(SurplifeBleProtocol.ZENGGE_SERVICE_UUID)
             val writeChar = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_WRITE_UUID)
             val notifyChar = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_NOTIFY_UUID)
 
             ledWriteCharacteristic = writeChar
+            val propsVal = writeChar?.properties ?: 0
             _gattDebugInfo.value = if (writeChar != null) {
-                "Bound exclusively to Svc 0xFFFF -> Write 0xFF01, Notify 0xFF02 (0xFE00 OTA ignored)"
+                "Svc 0xFFFF -> Write 0xFF01 (props=0x${propsVal.toString(16)}), Notify 0xFF02"
             } else {
-                "Warning: Svc 0xFFFF / 0xFF01 not found on device"
+                "Warning: Svc 0xFFFF / 0xFF01 not found"
             }
 
             if (notifyChar != null) {
-                gatt.setCharacteristicNotification(notifyChar, true)
+                val subOk = gatt.setCharacteristicNotification(notifyChar, true)
                 val cccd = notifyChar.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
                 if (cccd != null) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -241,20 +253,27 @@ class SurplifeBleManager(private val context: Context) {
                         @Suppress("DEPRECATION")
                         gatt.writeDescriptor(cccd)
                     }
+                    appendLog("CCCD 0x2902 enabled on 0xFF02 (sub=$subOk)")
+                } else {
+                    appendLog("Warning: No 0x2902 descriptor on 0xFF02")
                 }
             }
 
             handler.postDelayed({
                 if (ledWriteCharacteristic != null) {
                     _connectionStatus.value = ConnectionStatus.CONNECTED
-                    _statusMessage.value = "Connected (${_connectedDeviceName.value} • Svc 0xFFFF / 0xFF01)"
-                    for (pkt in SurplifeBleProtocol.buildHandshakePackets(nextSeq())) {
-                        enqueuePacket(pkt)
-                    }
-                } else {
-                    _statusMessage.value = "Connected, but 0xFFFF/0xFF01 not found."
+                    _statusMessage.value = "Connected to ${_connectedDeviceName.value}"
+                    runProtocolProber()
                 }
-            }, 300L)
+            }, 350L)
+        }
+
+        override fun onDescriptorWrite(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int
+        ) {
+            appendLog("CCCD Write callback status=$status")
         }
 
         override fun onCharacteristicWrite(
@@ -262,6 +281,9 @@ class SurplifeBleManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                appendLog("Write FAILED status=$status on 0xFF01")
+            }
             isWriting = false
             processNextWrite()
         }
@@ -273,7 +295,9 @@ class SurplifeBleManager(private val context: Context) {
         ) {
             @Suppress("DEPRECATION")
             val data = characteristic.value ?: return
-            _lastRxHex.value = SurplifeBleProtocol.bytesToHex(data)
+            val hex = SurplifeBleProtocol.bytesToHex(data)
+            _lastRxHex.value = hex
+            appendLog("RX <- $hex")
         }
 
         override fun onCharacteristicChanged(
@@ -281,7 +305,9 @@ class SurplifeBleManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            _lastRxHex.value = SurplifeBleProtocol.bytesToHex(value)
+            val hex = SurplifeBleProtocol.bytesToHex(value)
+            _lastRxHex.value = hex
+            appendLog("RX <- $hex")
         }
     }
 
@@ -291,9 +317,26 @@ class SurplifeBleManager(private val context: Context) {
         return current
     }
 
-    private fun enqueuePacket(packet: ByteArray) {
-        if (bluetoothGatt == null || ledWriteCharacteristic == null) return
-        writeQueue.add(packet)
+    /**
+     * Enqueues a packet using BOTH WRITE_TYPE_NO_RESPONSE and WRITE_TYPE_DEFAULT if supported,
+     * ensuring IOTBT625 accepts the frame regardless of its BLE stack write-type filter.
+     */
+    private fun enqueuePacket(packet: ByteArray, dualWriteType: Boolean = true) {
+        val char = ledWriteCharacteristic ?: return
+        if (bluetoothGatt == null) return
+
+        val supportsWnr = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        val supportsWr = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+
+        if (dualWriteType && supportsWnr && supportsWr) {
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        } else if (supportsWnr) {
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+        } else {
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        }
+
         _lastTxHex.value = SurplifeBleProtocol.bytesToHex(packet)
         processNextWrite()
     }
@@ -302,16 +345,10 @@ class SurplifeBleManager(private val context: Context) {
         if (isWriting) return
         val gatt = bluetoothGatt ?: return
         val char = ledWriteCharacteristic ?: return
-        val packet = writeQueue.poll() ?: return
+        val next = writeQueue.poll() ?: return
+        val (packet, writeType) = next
 
         isWriting = true
-        // Use WRITE_TYPE_DEFAULT if supported on 0xFF01 so IOTBT625 acknowledges every frame
-        val writeType = if ((char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        } else {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        }
-
         val initiated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeCharacteristic(char, packet, writeType) == BluetoothStatusCodes.SUCCESS
         } else {
@@ -325,6 +362,7 @@ class SurplifeBleManager(private val context: Context) {
 
         if (!initiated) {
             isWriting = false
+            appendLog("writeCharacteristic returned false (type=$writeType)")
         }
 
         handler.postDelayed({
@@ -332,12 +370,41 @@ class SurplifeBleManager(private val context: Context) {
                 isWriting = false
                 processNextWrite()
             }
-        }, 75L)
+        }, 65L)
+    }
+
+    fun runProtocolProber() {
+        appendLog("Starting 10-variant IOTBT625 probe...")
+        val probes = SurplifeBleProtocol.buildProbeSequence(nextSeq())
+        probes.forEachIndexed { idx, (label, pkt) ->
+            handler.postDelayed({
+                appendLog("TX [$label]: ${SurplifeBleProtocol.bytesToHex(pkt)}")
+                enqueuePacket(pkt, dualWriteType = true)
+            }, idx * 220L)
+        }
+    }
+
+    fun sendCustomHex(hexText: String) {
+        val bytes = SurplifeBleProtocol.parseHexString(hexText)
+        if (bytes == null || bytes.isEmpty()) {
+            _statusMessage.value = "Invalid HEX string (example: 71 23 0F A3)"
+            return
+        }
+        appendLog("TX [Custom]: ${SurplifeBleProtocol.bytesToHex(bytes)}")
+        enqueuePacket(bytes, dualWriteType = true)
+        _statusMessage.value = "Sent ${bytes.size} bytes to 0xFF01"
+    }
+
+    fun requestBlePairBond() {
+        val device = bluetoothGatt?.device ?: return
+        val started = device.createBond()
+        appendLog("Requested BLE createBond() -> $started")
+        _statusMessage.value = "Requested Bluetooth pairing with IOTBT625..."
     }
 
     fun setPower(turnOn: Boolean, mode: SurplifeBleProtocol.PacketMode) {
         val pkts = SurplifeBleProtocol.buildPowerPackets(turnOn, nextSeq(), mode)
-        pkts.forEach { enqueuePacket(it) }
+        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
     }
 
     fun setSolidColor(
@@ -357,7 +424,7 @@ class SurplifeBleManager(private val context: Context) {
             sequence = nextSeq(),
             mode = mode
         )
-        pkts.forEach { enqueuePacket(it) }
+        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
     }
 
     fun setSpiEffect(
@@ -373,7 +440,7 @@ class SurplifeBleManager(private val context: Context) {
             sequence = nextSeq(),
             mode = mode
         )
-        pkts.forEach { enqueuePacket(it) }
+        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
     }
 
     fun applySpiHardwareConfig(
@@ -389,20 +456,7 @@ class SurplifeBleManager(private val context: Context) {
             sequence = nextSeq(),
             mode = mode
         )
-        pkts.forEach { enqueuePacket(it) }
+        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
         _statusMessage.value = "Sent SPI config ($pixelCount px, ${icType.label}, ${colorOrder.name})"
-    }
-
-    fun runSpiPulseTest(colorOrder: SurplifeBleProtocol.ColorOrder) {
-        // Sends Power ON + 60px GRB config + Bright Red + Rainbow Effect in 0x80 framing on 0xFF01
-        val seq = nextSeq()
-        val testPackets = listOf(
-            SurplifeBleProtocol.wrapBleFrame(byteArrayOf(0x71, 0x23, 0x0F, 0xA3.toByte()), seq),
-            SurplifeBleProtocol.wrapBleFrame(byteArrayOf(0x62, 0x00, 0x3C, 0x01, colorOrder.code, 0x0F, (0x62 + 0x3C + 0x01 + colorOrder.code + 0x0F).toByte()), seq + 1),
-            SurplifeBleProtocol.wrapBleFrame(byteArrayOf(0x31, 0xFF.toByte(), 0x00, 0x00, 0x00, 0xF0.toByte(), 0x0F, 0x2F), seq + 2),
-            SurplifeBleProtocol.wrapBleFrame(byteArrayOf(0x61, 0x01, 0x10, 0x64, 0x0F, 0xE5.toByte()), seq + 3)
-        )
-        testPackets.forEach { enqueuePacket(it) }
-        _statusMessage.value = "Sent 4-step IOTBT625 wake & test sequence on 0xFF01"
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -107,6 +108,7 @@ fun SurplifeControllerScreen() {
     val gattDebugInfo by bleManager.gattDebugInfo.collectAsState()
     val lastTxHex by bleManager.lastTxHex.collectAsState()
     val lastRxHex by bleManager.lastRxHex.collectAsState()
+    val probeLog by bleManager.probeLog.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var isPowerOn by remember { mutableStateOf(true) }
@@ -276,13 +278,20 @@ fun SurplifeControllerScreen() {
                     gattDebugInfo = gattDebugInfo,
                     lastTxHex = lastTxHex,
                     lastRxHex = lastRxHex,
+                    probeLog = probeLog,
                     onScanClick = { requestPermissionsAndScan() },
                     onStopScanClick = { bleManager.stopScan() },
                     onConnectDevice = { addr, name ->
                         bleManager.connect(addr, name)
                     },
-                    onTestWakeClick = {
-                        bleManager.runSpiPulseTest(colorOrder)
+                    onRunProberClick = {
+                        bleManager.runProtocolProber()
+                    },
+                    onPairBondClick = {
+                        bleManager.requestBlePairBond()
+                    },
+                    onSendCustomHex = { hex ->
+                        bleManager.sendCustomHex(hex)
                     },
                     onSaveFavorite = {
                         val addr = connectedAddress
@@ -391,12 +400,17 @@ fun DeviceConnectionTab(
     gattDebugInfo: String,
     lastTxHex: String,
     lastRxHex: String,
+    probeLog: List<String>,
     onScanClick: () -> Unit,
     onStopScanClick: () -> Unit,
     onConnectDevice: (String, String) -> Unit,
-    onTestWakeClick: () -> Unit,
+    onRunProberClick: () -> Unit,
+    onPairBondClick: () -> Unit,
+    onSendCustomHex: (String) -> Unit,
     onSaveFavorite: () -> Unit
 ) {
+    var customHexInput by remember { mutableStateOf("00 01 80 00 00 00 05 04 71 23 0F A3") }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -442,14 +456,26 @@ fun DeviceConnectionTab(
                             )
                         }
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onTestWakeClick,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Send 0xFF01 Wake & Pulse Test", fontWeight = FontWeight.Bold)
+                            Button(
+                                onClick = onRunProberClick,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                            ) {
+                                Icon(Icons.Default.Bolt, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Run 10-Packet Probe", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onPairBondClick
+                            ) {
+                                Icon(Icons.Default.Link, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Pair BLE", fontSize = 12.sp)
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
@@ -472,12 +498,12 @@ fun DeviceConnectionTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            "IOTBT625 GATT & Packet Monitor",
+                            "IOTBT625 Live Protocol Prober & RX Log",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = Color(0xFF38BDF8)
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             gattDebugInfo,
                             fontFamily = FontFamily.Monospace,
@@ -486,17 +512,48 @@ fun DeviceConnectionTab(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "TX (0xFF01): $lastTxHex",
+                            "Last TX: $lastTxHex",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = Color(0xFF4ADE80)
                         )
                         Text(
-                            "RX (0xFF02): $lastRxHex",
+                            "Last RX: $lastRxHex",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = Color(0xFFFBBF24)
                         )
+                        if (probeLog.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                            Spacer(Modifier.height(6.dp))
+                            probeLog.forEach { logLine ->
+                                Text(
+                                    logLine,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = if (logLine.startsWith("RX")) Color(0xFFFBBF24)
+                                    else Color(0xFF94A3B8)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = customHexInput,
+                            onValueChange = { customHexInput = it },
+                            label = { Text("Raw HEX to 0xFF01", fontSize = 11.sp) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = { onSendCustomHex(customHexInput) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Send Custom HEX Frame")
+                        }
                     }
                 }
             }
