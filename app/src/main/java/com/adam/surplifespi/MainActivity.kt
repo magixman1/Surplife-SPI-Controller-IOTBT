@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Palette
@@ -280,6 +281,9 @@ fun SurplifeControllerScreen() {
                     onConnectDevice = { addr, name ->
                         bleManager.connect(addr, name)
                     },
+                    onTestWakeClick = {
+                        bleManager.runSpiPulseTest(colorOrder)
+                    },
                     onSaveFavorite = {
                         val addr = connectedAddress
                         val nm = connectedName ?: "IOTBT625"
@@ -390,6 +394,7 @@ fun DeviceConnectionTab(
     onScanClick: () -> Unit,
     onStopScanClick: () -> Unit,
     onConnectDevice: (String, String) -> Unit,
+    onTestWakeClick: () -> Unit,
     onSaveFavorite: () -> Unit
 ) {
     LazyColumn(
@@ -437,6 +442,16 @@ fun DeviceConnectionTab(
                             )
                         }
                         Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onTestWakeClick,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Send 0xFF01 Wake & Pulse Test", fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = onSaveFavorite,
                             modifier = Modifier.fillMaxWidth()
@@ -471,13 +486,13 @@ fun DeviceConnectionTab(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "TX: $lastTxHex",
+                            "TX (0xFF01): $lastTxHex",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = Color(0xFF4ADE80)
                         )
                         Text(
-                            "RX: $lastRxHex",
+                            "RX (0xFF02): $lastRxHex",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = Color(0xFFFBBF24)
