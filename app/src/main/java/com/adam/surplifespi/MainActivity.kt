@@ -2,10 +2,14 @@ package com.adam.surplifespi
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -27,6 +31,8 @@ import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -52,10 +58,16 @@ import com.adam.surplifespi.ble.ScannedBleDevice
 import com.adam.surplifespi.ble.SurplifeBleManager
 import com.adam.surplifespi.ble.SurplifeBleProtocol
 import com.adam.surplifespi.data.DevicePreferences
+import com.adam.surplifespi.service.SurplifeBridgeService
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = DevicePreferences(this)
+        val cfg = prefs.loadConfig()
+        if (cfg.webhookEnabled) {
+            SurplifeBridgeService.startBridge(this, cfg.webhookPort)
+        }
         setContent {
             SurplifeTheme {
                 SurplifeControllerScreen()
@@ -95,7 +107,8 @@ val COLOR_PRESETS = listOf(
 @Composable
 fun SurplifeControllerScreen() {
     val context = LocalContext.current
-    val bleManager = remember { SurplifeBleManager(context) }
+    val bleManager = remember { SurplifeBleManager.getInstance(context) }
+    val webhookServer = remember { SurplifeBridgeService.getOrCreateWebhookServer(context) }
     val prefs = remember { DevicePreferences(context) }
     val initialConfig = remember { prefs.loadConfig() }
 
@@ -109,6 +122,10 @@ fun SurplifeControllerScreen() {
     val lastRxHex by bleManager.lastRxHex.collectAsState()
     val probeLog by bleManager.probeLog.collectAsState()
     val isEffectPlaying by bleManager.isEffectPlaying.collectAsState()
+
+    val isServerRunning by webhookServer.isServerRunning.collectAsState()
+    val serverPort by webhookServer.serverPort.collectAsState()
+    val webhookLogs by webhookServer.webhookLogs.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var isPowerOn by remember { mutableStateOf(true) }
@@ -151,17 +168,17 @@ fun SurplifeControllerScreen() {
     }
 
     fun requestPermissionsAndScan() {
-        val requiredPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT
-            )
+        val requiredPermissions = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            requiredPermissions.add(Manifest.permission.BLUETOOTH_SCAN)
+            requiredPermissions.add(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
-            arrayOf(
-                Manifest.permission.BLUETOOTH,
-                Manifest.permission.BLUETOOTH_ADMIN,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            )
+            requiredPermissions.add(Manifest.permission.BLUETOOTH)
+            requiredPermissions.add(Manifest.permission.BLUETOOTH_ADMIN)
+            requiredPermissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requiredPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
 
         val missing = requiredPermissions.filter {
@@ -175,10 +192,6 @@ fun SurplifeControllerScreen() {
         } else {
             bleManager.startScan()
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { bleManager.disconnect(silent = true) }
     }
 
     Scaffold(
@@ -238,26 +251,32 @@ fun SurplifeControllerScreen() {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Bluetooth, contentDescription = "Connect") },
-                    label = { Text("Device") }
+                    icon = { Icon(Icons.Default.Bluetooth, contentDescription = "Device") },
+                    label = { Text("Device", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Palette, contentDescription = "Colors") },
-                    label = { Text("Solid Color") }
+                    icon = { Icon(Icons.Default.Palette, contentDescription = "Color") },
+                    label = { Text("Color", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "SPI FX") },
-                    label = { Text("SPI Effects") }
+                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "FX") },
+                    label = { Text("SPI FX", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Tune, contentDescription = "SPI Setup") },
-                    label = { Text("SPI Setup") }
+                    icon = { Icon(Icons.Default.Http, contentDescription = "Webhook") },
+                    label = { Text("Webhook", fontSize = 11.sp) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    icon = { Icon(Icons.Default.Tune, contentDescription = "Setup") },
+                    label = { Text("Setup", fontSize = 11.sp) }
                 )
             }
         }
@@ -283,10 +302,10 @@ fun SurplifeControllerScreen() {
                     onScanClick = { requestPermissionsAndScan() },
                     onStopScanClick = { bleManager.stopScan() },
                     onConnectDevice = { addr, name ->
+                        prefs.saveController(addr, name, pixelCount, colorOrder, icType, packetMode)
+                        savedAddress = addr
+                        savedName = name
                         bleManager.connect(addr, name)
-                    },
-                    onRunProberClick = {
-                        bleManager.runProtocolProber()
                     },
                     onSendCustomHex = { hex ->
                         bleManager.sendCustomHex(hex)
@@ -379,7 +398,23 @@ fun SurplifeControllerScreen() {
                     }
                 )
 
-                3 -> SpiHardwareSetupTab(
+                3 -> SmartThingsWebhookTab(
+                    isServerRunning = isServerRunning,
+                    localIp = webhookServer.getLocalIpAddress(),
+                    port = serverPort,
+                    savedControllerAddress = savedAddress,
+                    webhookLogs = webhookLogs,
+                    onToggleServer = { enable ->
+                        prefs.saveWebhookSettings(serverPort, enable)
+                        if (enable) {
+                            SurplifeBridgeService.startBridge(context, serverPort)
+                        } else {
+                            SurplifeBridgeService.stopBridge(context)
+                        }
+                    }
+                )
+
+                4 -> SpiHardwareSetupTab(
                     pixelCount = pixelCount,
                     colorOrder = colorOrder,
                     icType = icType,
@@ -409,6 +444,161 @@ fun SurplifeControllerScreen() {
 }
 
 @Composable
+fun SmartThingsWebhookTab(
+    isServerRunning: Boolean,
+    localIp: String,
+    port: Int,
+    savedControllerAddress: String,
+    webhookLogs: List<String>,
+    onToggleServer: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val baseUrl = "http://$localIp:$port"
+
+    val endpoints = listOf(
+        "Power ON" to "$baseUrl/on",
+        "Power OFF" to "$baseUrl/off",
+        "Toggle Power" to "$baseUrl/toggle",
+        "Warm White 100%" to "$baseUrl/color?r=255&g=175&b=80&brightness=100",
+        "Electric Blue" to "$baseUrl/color?hex=146EFF&brightness=100",
+        "Rainbow Effect" to "$baseUrl/effect?id=1&speed=70",
+        "SmartThings JSON" to "$baseUrl/smartthings"
+    )
+
+    fun copyUrl(label: String, url: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, url))
+        Toast.makeText(context, "Copied: $url", Toast.LENGTH_SHORT).show()
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isServerRunning) Color(0xFF0F2922) else MaterialTheme.colorScheme.surface
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "SMARTTHINGS LOCAL WEBHOOK",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isServerRunning) Color(0xFF4ADE80) else Color(0xFF94A3B8)
+                            )
+                            Text(
+                                if (isServerRunning) baseUrl else "Webhook Server Stopped",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                if (savedControllerAddress.isNotBlank())
+                                    "Auto-reconnects to $savedControllerAddress"
+                                else "Connect to IOTBT625 once in Device tab to save MAC",
+                                fontSize = 12.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = isServerRunning,
+                            onCheckedChange = onToggleServer
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                "Tap any Endpoint to Copy for SmartThings Web Requestor",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
+        }
+
+        items(endpoints) { (label, url) ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { copyUrl(label, url) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(14.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            url,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = Color(0xFF38BDF8)
+                        )
+                    }
+                    Icon(
+                        Icons.Default.ContentCopy,
+                        contentDescription = "Copy",
+                        tint = Color(0xFF94A3B8)
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        "Incoming Webhook Request Log",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = Color(0xFF38BDF8)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (webhookLogs.isEmpty()) {
+                        Text(
+                            "Waiting for HTTP requests from SmartThings / browser...",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    } else {
+                        webhookLogs.forEach { entry ->
+                            Text(
+                                entry,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = Color(0xFF4ADE80)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun DeviceConnectionTab(
     connectionStatus: ConnectionStatus,
     connectedName: String?,
@@ -423,11 +613,10 @@ fun DeviceConnectionTab(
     onScanClick: () -> Unit,
     onStopScanClick: () -> Unit,
     onConnectDevice: (String, String) -> Unit,
-    onRunProberClick: () -> Unit,
     onSendCustomHex: (String) -> Unit,
     onSaveFavorite: () -> Unit
 ) {
-    var customHexInput by remember { mutableStateOf("00 01 80 00 00 05 06 0B 38 25 10 64 D1") }
+    var customHexInput by remember { mutableStateOf("00 01 80 00 00 04 05 0B 71 23 0F A3") }
 
     LazyColumn(
         modifier = Modifier
@@ -480,7 +669,7 @@ fun DeviceConnectionTab(
                         ) {
                             Icon(Icons.Default.BookmarkAdded, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Save Controller for Quick Reconnect")
+                            Text("Save Controller for Webhook Auto-Connect")
                         }
                     }
                 }

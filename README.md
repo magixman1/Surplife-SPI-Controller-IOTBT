@@ -1,1 +1,1 @@
-# Surplife IOTBT625 BT SPI LED Controller (v7 Hybrid SPI Effects)
+# Surplife IOTBT625 BT SPI LED Controller (v8 + SmartThings Local Webhook Bridge)

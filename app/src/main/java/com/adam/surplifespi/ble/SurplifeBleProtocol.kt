@@ -127,9 +127,6 @@ object SurplifeBleProtocol {
         return formatForMode(payload, sequence, mode)
     }
 
-    /**
-     * Single-packet fast HSV + RGB update used by both Solid Color and the Live App Effect Engine
-     */
     fun buildFastColorPacket(
         r: Int,
         g: Int,
@@ -218,9 +215,6 @@ object SurplifeBleProtocol {
             formatForMode(payload31, sequence + 2, mode)
     }
 
-    /**
-     * Hardware SPI Effect Opcodes for Zengge IOTBT625 (0x38 Built-In Mode, 0x41 Symphony Palette, 0x5A SPI FX)
-     */
     fun buildHardwareSpiEffectPackets(
         effectId: Int,
         speedPercent: Int,
@@ -228,12 +222,11 @@ object SurplifeBleProtocol {
         sequence: Int,
         mode: PacketMode
     ): List<ByteArray> {
-        val modeByte = (0x24 + effectId.coerceIn(1, 30)).toByte() // Zengge built-in modes 0x25..0x38
+        val modeByte = (0x24 + effectId.coerceIn(1, 30)).toByte()
         val speedInv = (32 - ((speedPercent.coerceIn(1, 100) * 31) / 100)).coerceIn(1, 31).toByte()
         val speedPct = speedPercent.coerceIn(1, 100).toByte()
         val brightPct = brightnessPercent.coerceIn(1, 100).toByte()
 
-        // 1. Zengge 0x38 Built-In Mode command (standard on Zengge HSV/SPI controllers)
         val payload38 = byteArrayOf(
             0x38,
             modeByte,
@@ -241,20 +234,18 @@ object SurplifeBleProtocol {
             brightPct
         )
 
-        // 2. Zengge 0x41 Symphony Multi-Color Palette Animation
         val payload41 = byteArrayOf(
             0x41,
             effectId.coerceIn(1, 100).toByte(),
             speedPct,
             brightPct,
-            0x03, // 3 colors in palette
+            0x03,
             0xFF.toByte(), 0x00, 0x00,
             0x00, 0xFF.toByte(), 0x00,
             0x00, 0x00, 0xFF.toByte(),
             0x0F
         )
 
-        // 3. Zengge 0x5A Addressable SPI Effect Trigger
         val payload5A = byteArrayOf(
             0x5A,
             0x00,

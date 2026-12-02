@@ -9,7 +9,9 @@ data class SavedControllerConfig(
     val pixelCount: Int,
     val colorOrder: SurplifeBleProtocol.ColorOrder,
     val icType: SurplifeBleProtocol.IcType,
-    val packetMode: SurplifeBleProtocol.PacketMode
+    val packetMode: SurplifeBleProtocol.PacketMode,
+    val webhookPort: Int,
+    val webhookEnabled: Boolean
 )
 
 class DevicePreferences(context: Context) {
@@ -33,6 +35,13 @@ class DevicePreferences(context: Context) {
             .apply()
     }
 
+    fun saveWebhookSettings(port: Int, enabled: Boolean) {
+        prefs.edit()
+            .putInt("webhook_port", port.coerceIn(1024, 65535))
+            .putBoolean("webhook_enabled", enabled)
+            .apply()
+    }
+
     fun loadConfig(): SavedControllerConfig {
         val address = prefs.getString("saved_address", "") ?: ""
         val name = prefs.getString("saved_name", "IOTBT625") ?: "IOTBT625"
@@ -40,6 +49,8 @@ class DevicePreferences(context: Context) {
         val orderName = prefs.getString("color_order", SurplifeBleProtocol.ColorOrder.GRB.name)
         val icName = prefs.getString("ic_type", SurplifeBleProtocol.IcType.WS2812B.name)
         val modeName = prefs.getString("packet_mode", SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD.name)
+        val port = prefs.getInt("webhook_port", 8080)
+        val webhookEnabled = prefs.getBoolean("webhook_enabled", true)
 
         val order = runCatching {
             SurplifeBleProtocol.ColorOrder.valueOf(orderName ?: "GRB")
@@ -59,7 +70,9 @@ class DevicePreferences(context: Context) {
             pixelCount = pixels,
             colorOrder = order,
             icType = ic,
-            packetMode = mode
+            packetMode = mode,
+            webhookPort = port,
+            webhookEnabled = webhookEnabled
         )
     }
 }

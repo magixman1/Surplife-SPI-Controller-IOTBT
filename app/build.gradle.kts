@@ -11,8 +11,8 @@ android {
         applicationId = "com.adam.surplifespi"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.7-IOTBT625-SPI-HYBRID"
+        versionCode = 10
+        versionName = "1.8-IOTBT625-WEBHOOK"
 
         vectorDrawables {
             useSupportLibrary = true
