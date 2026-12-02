@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -287,9 +286,6 @@ fun SurplifeControllerScreen() {
                     onRunProberClick = {
                         bleManager.runProtocolProber()
                     },
-                    onPairBondClick = {
-                        bleManager.requestBlePairBond()
-                    },
                     onSendCustomHex = { hex ->
                         bleManager.sendCustomHex(hex)
                     },
@@ -405,11 +401,10 @@ fun DeviceConnectionTab(
     onStopScanClick: () -> Unit,
     onConnectDevice: (String, String) -> Unit,
     onRunProberClick: () -> Unit,
-    onPairBondClick: () -> Unit,
     onSendCustomHex: (String) -> Unit,
     onSaveFavorite: () -> Unit
 ) {
-    var customHexInput by remember { mutableStateOf("00 01 80 00 00 00 05 04 71 23 0F A3") }
+    var customHexInput by remember { mutableStateOf("00 01 80 00 00 04 05 0B 71 23 0F A3") }
 
     LazyColumn(
         modifier = Modifier
@@ -456,26 +451,14 @@ fun DeviceConnectionTab(
                             )
                         }
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
+                        Button(
+                            onClick = onRunProberClick,
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
                         ) {
-                            Button(
-                                onClick = onRunProberClick,
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
-                            ) {
-                                Icon(Icons.Default.Bolt, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Run 10-Packet Probe", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = onPairBondClick
-                            ) {
-                                Icon(Icons.Default.Link, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Pair BLE", fontSize = 12.sp)
-                            }
+                            Icon(Icons.Default.Bolt, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Run Zengge 0x0B Probe", fontWeight = FontWeight.Bold)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
@@ -498,7 +481,7 @@ fun DeviceConnectionTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            "IOTBT625 Live Protocol Prober & RX Log",
+                            "IOTBT625 Zengge 0x0B Monitor",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = Color(0xFF38BDF8)

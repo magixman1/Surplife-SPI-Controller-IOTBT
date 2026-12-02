@@ -39,7 +39,7 @@ class DevicePreferences(context: Context) {
         val pixels = prefs.getInt("pixel_count", 60).coerceIn(1, 2048)
         val orderName = prefs.getString("color_order", SurplifeBleProtocol.ColorOrder.GRB.name)
         val icName = prefs.getString("ic_type", SurplifeBleProtocol.IcType.WS2812B.name)
-        val modeName = prefs.getString("packet_mode", SurplifeBleProtocol.PacketMode.AUTO_ALL.name)
+        val modeName = prefs.getString("packet_mode", SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD.name)
 
         val order = runCatching {
             SurplifeBleProtocol.ColorOrder.valueOf(orderName ?: "GRB")
@@ -50,8 +50,8 @@ class DevicePreferences(context: Context) {
         }.getOrDefault(SurplifeBleProtocol.IcType.WS2812B)
 
         val mode = runCatching {
-            SurplifeBleProtocol.PacketMode.valueOf(modeName ?: "AUTO_ALL")
-        }.getOrDefault(SurplifeBleProtocol.PacketMode.AUTO_ALL)
+            SurplifeBleProtocol.PacketMode.valueOf(modeName ?: "ZENGGE_0B_STD")
+        }.getOrDefault(SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD)
 
         return SavedControllerConfig(
             savedAddress = address,

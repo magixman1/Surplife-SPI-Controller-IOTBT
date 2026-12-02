@@ -209,7 +209,7 @@ class SurplifeBleManager(private val context: Context) {
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                appendLog("BLE Connected (status=$status, bond=${gatt.device.bondState})")
+                appendLog("BLE Connected (status=$status)")
                 _statusMessage.value = "Requesting MTU & discovering services..."
                 gatt.requestMtu(247)
                 handler.postDelayed({ gatt.discoverServices() }, 400L)
@@ -254,8 +254,6 @@ class SurplifeBleManager(private val context: Context) {
                         gatt.writeDescriptor(cccd)
                     }
                     appendLog("CCCD 0x2902 enabled on 0xFF02 (sub=$subOk)")
-                } else {
-                    appendLog("Warning: No 0x2902 descriptor on 0xFF02")
                 }
             }
 
@@ -317,11 +315,7 @@ class SurplifeBleManager(private val context: Context) {
         return current
     }
 
-    /**
-     * Enqueues a packet using BOTH WRITE_TYPE_NO_RESPONSE and WRITE_TYPE_DEFAULT if supported,
-     * ensuring IOTBT625 accepts the frame regardless of its BLE stack write-type filter.
-     */
-    private fun enqueuePacket(packet: ByteArray, dualWriteType: Boolean = true) {
+    private fun enqueuePacket(packet: ByteArray, dualWriteType: Boolean = false) {
         val char = ledWriteCharacteristic ?: return
         if (bluetoothGatt == null) return
 
@@ -332,6 +326,7 @@ class SurplifeBleManager(private val context: Context) {
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         } else if (supportsWnr) {
+            // Zengge LEDnetWF / IOTBT625 uses Write Without Response (opcode 0x52) or Write Request (0x12)
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         } else {
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
@@ -374,32 +369,25 @@ class SurplifeBleManager(private val context: Context) {
     }
 
     fun runProtocolProber() {
-        appendLog("Starting 10-variant IOTBT625 probe...")
+        appendLog("Probing IOTBT625 with Zengge 0x0B frames...")
         val probes = SurplifeBleProtocol.buildProbeSequence(nextSeq())
         probes.forEachIndexed { idx, (label, pkt) ->
             handler.postDelayed({
                 appendLog("TX [$label]: ${SurplifeBleProtocol.bytesToHex(pkt)}")
                 enqueuePacket(pkt, dualWriteType = true)
-            }, idx * 220L)
+            }, idx * 240L)
         }
     }
 
     fun sendCustomHex(hexText: String) {
         val bytes = SurplifeBleProtocol.parseHexString(hexText)
         if (bytes == null || bytes.isEmpty()) {
-            _statusMessage.value = "Invalid HEX string (example: 71 23 0F A3)"
+            _statusMessage.value = "Invalid HEX string"
             return
         }
         appendLog("TX [Custom]: ${SurplifeBleProtocol.bytesToHex(bytes)}")
         enqueuePacket(bytes, dualWriteType = true)
         _statusMessage.value = "Sent ${bytes.size} bytes to 0xFF01"
-    }
-
-    fun requestBlePairBond() {
-        val device = bluetoothGatt?.device ?: return
-        val started = device.createBond()
-        appendLog("Requested BLE createBond() -> $started")
-        _statusMessage.value = "Requested Bluetooth pairing with IOTBT625..."
     }
 
     fun setPower(turnOn: Boolean, mode: SurplifeBleProtocol.PacketMode) {
