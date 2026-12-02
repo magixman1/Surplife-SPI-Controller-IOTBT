@@ -38,22 +38,31 @@ class SurplifeBridgeService : Service() {
         }
 
         fun startBridge(context: Context, port: Int = 8080) {
-            val intent = Intent(context, SurplifeBridgeService::class.java).apply {
-                action = ACTION_START
-                putExtra("port", port)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                val intent = Intent(context, SurplifeBridgeService::class.java).apply {
+                    action = ACTION_START
+                    putExtra("port", port)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+                // Fallback: start HTTP server in-process even if background foreground launch is restricted
+                getOrCreateWebhookServer(context).start(port)
             }
         }
 
         fun stopBridge(context: Context) {
-            val intent = Intent(context, SurplifeBridgeService::class.java).apply {
-                action = ACTION_STOP
+            try {
+                val intent = Intent(context, SurplifeBridgeService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                context.startService(intent)
+            } catch (_: Exception) {
+                getOrCreateWebhookServer(context).stop()
             }
-            context.startService(intent)
         }
     }
 
@@ -62,7 +71,10 @@ class SurplifeBridgeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             getOrCreateWebhookServer(this).stop()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -75,14 +87,18 @@ class SurplifeBridgeService : Service() {
         val ip = server.getLocalIpAddress()
         val notification = buildNotification("Webhook active at http://$ip:$port")
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NOTIF_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (_: Exception) {
+            // Keep service running without crashing if OS denies foreground promotion
         }
 
         return START_STICKY
