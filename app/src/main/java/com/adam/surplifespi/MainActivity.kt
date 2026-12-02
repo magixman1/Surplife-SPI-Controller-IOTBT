@@ -404,7 +404,7 @@ fun DeviceConnectionTab(
     onSendCustomHex: (String) -> Unit,
     onSaveFavorite: () -> Unit
 ) {
-    var customHexInput by remember { mutableStateOf("00 01 80 00 00 04 05 0B 71 23 0F A3") }
+    var customHexInput by remember { mutableStateOf("00 01 80 00 00 08 09 0B 51 01 50 64 00 00 0F C4") }
 
     LazyColumn(
         modifier = Modifier
@@ -458,7 +458,7 @@ fun DeviceConnectionTab(
                         ) {
                             Icon(Icons.Default.Bolt, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Run Zengge 0x0B Probe", fontWeight = FontWeight.Bold)
+                            Text("Test SPI Symphony Animation", fontWeight = FontWeight.Bold)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
