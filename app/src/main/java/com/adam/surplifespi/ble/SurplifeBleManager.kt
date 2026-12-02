@@ -326,7 +326,6 @@ class SurplifeBleManager(private val context: Context) {
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         } else if (supportsWnr) {
-            // Zengge LEDnetWF / IOTBT625 uses Write Without Response (opcode 0x52) or Write Request (0x12)
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         } else {
             writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
@@ -365,7 +364,7 @@ class SurplifeBleManager(private val context: Context) {
                 isWriting = false
                 processNextWrite()
             }
-        }, 65L)
+        }, 55L)
     }
 
     fun runProtocolProber() {
@@ -374,8 +373,8 @@ class SurplifeBleManager(private val context: Context) {
         probes.forEachIndexed { idx, (label, pkt) ->
             handler.postDelayed({
                 appendLog("TX [$label]: ${SurplifeBleProtocol.bytesToHex(pkt)}")
-                enqueuePacket(pkt, dualWriteType = true)
-            }, idx * 240L)
+                enqueuePacket(pkt, dualWriteType = false)
+            }, idx * 180L)
         }
     }
 
@@ -386,7 +385,7 @@ class SurplifeBleManager(private val context: Context) {
             return
         }
         appendLog("TX [Custom]: ${SurplifeBleProtocol.bytesToHex(bytes)}")
-        enqueuePacket(bytes, dualWriteType = true)
+        enqueuePacket(bytes, dualWriteType = false)
         _statusMessage.value = "Sent ${bytes.size} bytes to 0xFF01"
     }
 
@@ -429,6 +428,7 @@ class SurplifeBleManager(private val context: Context) {
             mode = mode
         )
         pkts.forEach { enqueuePacket(it, dualWriteType = false) }
+        _statusMessage.value = "Playing SPI Effect #$effectId (Speed $speedPercent%)"
     }
 
     fun applySpiHardwareConfig(
