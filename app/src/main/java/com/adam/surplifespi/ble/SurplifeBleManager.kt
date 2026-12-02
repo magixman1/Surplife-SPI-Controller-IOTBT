@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.random.Random
 
 data class ScannedBleDevice(
     val name: String,
@@ -71,6 +75,9 @@ class SurplifeBleManager(private val context: Context) {
     private val _probeLog = MutableStateFlow<List<String>>(emptyList())
     val probeLog: StateFlow<List<String>> = _probeLog.asStateFlow()
 
+    private val _isEffectPlaying = MutableStateFlow(false)
+    val isEffectPlaying: StateFlow<Boolean> = _isEffectPlaying.asStateFlow()
+
     private var bluetoothGatt: BluetoothGatt? = null
     private var ledWriteCharacteristic: BluetoothGattCharacteristic? = null
     private var sequenceCounter = 1
@@ -79,6 +86,27 @@ class SurplifeBleManager(private val context: Context) {
     private val writeQueue = ConcurrentLinkedQueue<Pair<ByteArray, Int>>()
     @Volatile
     private var isWriting = false
+
+    // App-driven animation loop state
+    private var activeEffectId = 1
+    private var activeEffectSpeed = 65
+    private var activeEffectBrightness = 100
+    private var animTick = 0
+
+    private val effectTicker = object : Runnable {
+        override fun run() {
+            if (!_isEffectPlaying.value || _connectionStatus.value != ConnectionStatus.CONNECTED) {
+                return
+            }
+            if (writeQueue.size <= 2) {
+                sendAppAnimationFrame(activeEffectId, animTick, activeEffectBrightness)
+                animTick++
+            }
+            // Speed 1..100 maps to frame interval 160ms..35ms
+            val intervalMs = (165L - ((activeEffectSpeed.coerceIn(1, 100) * 130L) / 100L)).coerceIn(35L, 165L)
+            handler.postDelayed(this, intervalMs)
+        }
+    }
 
     fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
 
@@ -169,6 +197,7 @@ class SurplifeBleManager(private val context: Context) {
 
     fun connect(address: String, displayName: String? = null) {
         stopScan()
+        stopAppEffectLoop()
         val device = try {
             bluetoothAdapter?.getRemoteDevice(address)
         } catch (_: IllegalArgumentException) {
@@ -188,6 +217,7 @@ class SurplifeBleManager(private val context: Context) {
     }
 
     fun disconnect(silent: Boolean = false) {
+        stopAppEffectLoop()
         writeQueue.clear()
         isWriting = false
         try {
@@ -214,6 +244,7 @@ class SurplifeBleManager(private val context: Context) {
                 gatt.requestMtu(247)
                 handler.postDelayed({ gatt.discoverServices() }, 400L)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                stopAppEffectLoop()
                 ledWriteCharacteristic = null
                 writeQueue.clear()
                 isWriting = false
@@ -242,7 +273,7 @@ class SurplifeBleManager(private val context: Context) {
             }
 
             if (notifyChar != null) {
-                val subOk = gatt.setCharacteristicNotification(notifyChar, true)
+                gatt.setCharacteristicNotification(notifyChar, true)
                 val cccd = notifyChar.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
                 if (cccd != null) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -253,7 +284,6 @@ class SurplifeBleManager(private val context: Context) {
                         @Suppress("DEPRECATION")
                         gatt.writeDescriptor(cccd)
                     }
-                    appendLog("CCCD 0x2902 enabled on 0xFF02 (sub=$subOk)")
                 }
             }
 
@@ -266,22 +296,11 @@ class SurplifeBleManager(private val context: Context) {
             }, 350L)
         }
 
-        override fun onDescriptorWrite(
-            gatt: BluetoothGatt,
-            descriptor: BluetoothGattDescriptor,
-            status: Int
-        ) {
-            appendLog("CCCD Write callback status=$status")
-        }
-
         override fun onCharacteristicWrite(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                appendLog("Write FAILED status=$status on 0xFF01")
-            }
             isWriting = false
             processNextWrite()
         }
@@ -315,22 +334,18 @@ class SurplifeBleManager(private val context: Context) {
         return current
     }
 
-    private fun enqueuePacket(packet: ByteArray, dualWriteType: Boolean = false) {
+    private fun enqueuePacket(packet: ByteArray) {
         val char = ledWriteCharacteristic ?: return
         if (bluetoothGatt == null) return
 
         val supportsWnr = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-        val supportsWr = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
-
-        if (dualWriteType && supportsWnr && supportsWr) {
-            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
-            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
-        } else if (supportsWnr) {
-            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+        val writeType = if (supportsWnr) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         } else {
-            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
 
+        writeQueue.add(packet to writeType)
         _lastTxHex.value = SurplifeBleProtocol.bytesToHex(packet)
         processNextWrite()
     }
@@ -356,7 +371,6 @@ class SurplifeBleManager(private val context: Context) {
 
         if (!initiated) {
             isWriting = false
-            appendLog("writeCharacteristic returned false (type=$writeType)")
         }
 
         handler.postDelayed({
@@ -364,34 +378,149 @@ class SurplifeBleManager(private val context: Context) {
                 isWriting = false
                 processNextWrite()
             }
-        }, 55L)
+        }, 35L)
+    }
+
+    fun stopAppEffectLoop() {
+        _isEffectPlaying.value = false
+        handler.removeCallbacks(effectTicker)
+    }
+
+    private fun sendAppAnimationFrame(effectId: Int, tick: Int, maxBrightness: Int) {
+        var r = 255
+        var g = 255
+        var b = 255
+        var bright = maxBrightness.coerceIn(5, 100)
+
+        when (effectId) {
+            1 -> {
+                // Rainbow Spectrum Cycle
+                val hue = (tick * 4f) % 360f
+                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))
+                r = AndroidColor.red(rgb)
+                g = AndroidColor.green(rgb)
+                b = AndroidColor.blue(rgb)
+            }
+            2 -> {
+                // Breathing Pulse (Cyan/Blue)
+                val wave = (sin(tick * 0.14) + 1.0) / 2.0
+                r = 20
+                g = 180
+                b = 255
+                bright = (10 + wave * (maxBrightness - 10)).toInt()
+            }
+            3 -> {
+                // Cyberpunk Neon Fade (Magenta <-> Electric Cyan)
+                val wave = (sin(tick * 0.12) + 1.0) / 2.0
+                r = (255 * (1.0 - wave)).toInt()
+                g = (220 * wave).toInt()
+                b = 255
+            }
+            4 -> {
+                // Warm Candle / Fire Flicker
+                r = 255
+                g = Random.nextInt(55, 125)
+                b = Random.nextInt(0, 12)
+                bright = (maxBrightness * Random.nextInt(65, 100) / 100).coerceIn(10, 100)
+            }
+            5 -> {
+                // Police Red/Blue Strobe
+                val phase = tick % 6
+                if (phase == 0 || phase == 2) {
+                    r = 255; g = 0; b = 0
+                } else if (phase == 3 || phase == 5) {
+                    r = 0; g = 30; b = 255
+                } else {
+                    r = 0; g = 0; b = 0; bright = 5
+                }
+            }
+            6 -> {
+                // Ocean Deep Wave
+                val wave = (sin(tick * 0.1) + 1.0) / 2.0
+                r = 0
+                g = (90 + wave * 165).toInt()
+                b = 255
+            }
+            7 -> {
+                // Aurora Borealis (Emerald -> Violet)
+                val wave = (sin(tick * 0.09) + 1.0) / 2.0
+                r = (140 * wave).toInt()
+                g = (255 * (1.0 - wave * 0.7)).toInt()
+                b = (120 + 135 * wave).toInt()
+            }
+            8 -> {
+                // Sunset Horizon (Deep Orange -> Crimson -> Gold)
+                val wave = (sin(tick * 0.1) + 1.0) / 2.0
+                r = 255
+                g = (35 + wave * 130).toInt()
+                b = (10 * wave).toInt()
+            }
+            9 -> {
+                // Club White/Color Strobe Flash
+                if (tick % 2 == 0) {
+                    r = 255; g = 255; b = 255
+                } else {
+                    r = 10; g = 10; b = 20; bright = 5
+                }
+            }
+            10 -> {
+                // Emerald Forest Pulse
+                val wave = (sin(tick * 0.12) + 1.0) / 2.0
+                r = 10
+                g = 255
+                b = (40 + wave * 80).toInt()
+                bright = (20 + wave * (maxBrightness - 20)).toInt()
+            }
+            11 -> {
+                // RGB Primary Jump
+                when ((tick / 4) % 3) {
+                    0 -> { r = 255; g = 0; b = 0 }
+                    1 -> { r = 0; g = 255; b = 0 }
+                    else -> { r = 0; g = 0; b = 255 }
+                }
+            }
+            else -> {
+                // Pastel Dream Fade
+                val hue = (tick * 3f) % 360f
+                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 0.55f, 1f))
+                r = AndroidColor.red(rgb)
+                g = AndroidColor.green(rgb)
+                b = AndroidColor.blue(rgb)
+            }
+        }
+
+        val pkt = SurplifeBleProtocol.buildFastColorPacket(r, g, b, bright, nextSeq())
+        enqueuePacket(pkt)
     }
 
     fun runProtocolProber() {
-        appendLog("Probing IOTBT625 with Zengge 0x0B frames...")
         val probes = SurplifeBleProtocol.buildProbeSequence(nextSeq())
         probes.forEachIndexed { idx, (label, pkt) ->
             handler.postDelayed({
                 appendLog("TX [$label]: ${SurplifeBleProtocol.bytesToHex(pkt)}")
-                enqueuePacket(pkt, dualWriteType = false)
-            }, idx * 180L)
+                enqueuePacket(pkt)
+            }, idx * 150L)
         }
     }
 
     fun sendCustomHex(hexText: String) {
+        stopAppEffectLoop()
         val bytes = SurplifeBleProtocol.parseHexString(hexText)
         if (bytes == null || bytes.isEmpty()) {
             _statusMessage.value = "Invalid HEX string"
             return
         }
         appendLog("TX [Custom]: ${SurplifeBleProtocol.bytesToHex(bytes)}")
-        enqueuePacket(bytes, dualWriteType = false)
+        enqueuePacket(bytes)
         _statusMessage.value = "Sent ${bytes.size} bytes to 0xFF01"
     }
 
     fun setPower(turnOn: Boolean, mode: SurplifeBleProtocol.PacketMode) {
+        if (!turnOn) {
+            stopAppEffectLoop()
+        }
         val pkts = SurplifeBleProtocol.buildPowerPackets(turnOn, nextSeq(), mode)
-        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
+        pkts.forEach { enqueuePacket(it) }
     }
 
     fun setSolidColor(
@@ -402,6 +531,7 @@ class SurplifeBleManager(private val context: Context) {
         colorOrder: SurplifeBleProtocol.ColorOrder,
         mode: SurplifeBleProtocol.PacketMode
     ) {
+        stopAppEffectLoop()
         val pkts = SurplifeBleProtocol.buildSolidColorPackets(
             r = r,
             g = g,
@@ -411,24 +541,50 @@ class SurplifeBleManager(private val context: Context) {
             sequence = nextSeq(),
             mode = mode
         )
-        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
+        pkts.forEach { enqueuePacket(it) }
     }
 
-    fun setSpiEffect(
+    fun startSpiEffect(
         effectId: Int,
         speedPercent: Int,
         brightnessPercent: Int,
-        mode: SurplifeBleProtocol.PacketMode
+        packetMode: SurplifeBleProtocol.PacketMode,
+        engineMode: SurplifeBleProtocol.EffectEngineMode
     ) {
-        val pkts = SurplifeBleProtocol.buildSpiEffectPackets(
-            effectId = effectId,
-            speedPercent = speedPercent,
-            brightnessPercent = brightnessPercent,
-            sequence = nextSeq(),
-            mode = mode
-        )
-        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
-        _statusMessage.value = "Playing SPI Effect #$effectId (Speed $speedPercent%)"
+        activeEffectId = effectId
+        activeEffectSpeed = speedPercent
+        activeEffectBrightness = brightnessPercent
+
+        // 1. Send hardware opcodes (0x38, 0x41, 0x5A) if Hybrid or Hardware-Only
+        if (engineMode != SurplifeBleProtocol.EffectEngineMode.APP_ENGINE_ONLY) {
+            val hwPkts = SurplifeBleProtocol.buildHardwareSpiEffectPackets(
+                effectId = effectId,
+                speedPercent = speedPercent,
+                brightnessPercent = brightnessPercent,
+                sequence = nextSeq(),
+                mode = packetMode
+            )
+            hwPkts.forEach { enqueuePacket(it) }
+        }
+
+        // 2. Start smooth live BLE animation engine if Hybrid or App-Engine-Only
+        if (engineMode != SurplifeBleProtocol.EffectEngineMode.HARDWARE_ONLY) {
+            if (!_isEffectPlaying.value) {
+                _isEffectPlaying.value = true
+                animTick = 0
+                handler.removeCallbacks(effectTicker)
+                handler.postDelayed(effectTicker, 120L)
+            }
+            _statusMessage.value = "Animating Effect #$effectId (Speed $speedPercent%)"
+        } else {
+            stopAppEffectLoop()
+            _statusMessage.value = "Sent Hardware FX #$effectId (0x38/0x41/0x5A)"
+        }
+    }
+
+    fun updateEffectParams(speedPercent: Int, brightnessPercent: Int) {
+        activeEffectSpeed = speedPercent
+        activeEffectBrightness = brightnessPercent
     }
 
     fun applySpiHardwareConfig(
@@ -444,7 +600,7 @@ class SurplifeBleManager(private val context: Context) {
             sequence = nextSeq(),
             mode = mode
         )
-        pkts.forEach { enqueuePacket(it, dualWriteType = false) }
+        pkts.forEach { enqueuePacket(it) }
         _statusMessage.value = "Sent SPI config ($pixelCount px, ${icType.label}, ${colorOrder.name})"
     }
 }

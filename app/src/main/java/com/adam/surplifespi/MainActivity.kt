@@ -108,6 +108,7 @@ fun SurplifeControllerScreen() {
     val lastTxHex by bleManager.lastTxHex.collectAsState()
     val lastRxHex by bleManager.lastRxHex.collectAsState()
     val probeLog by bleManager.probeLog.collectAsState()
+    val isEffectPlaying by bleManager.isEffectPlaying.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var isPowerOn by remember { mutableStateOf(true) }
@@ -119,6 +120,7 @@ fun SurplifeControllerScreen() {
 
     var selectedEffectId by remember { mutableIntStateOf(1) }
     var effectSpeed by remember { mutableFloatStateOf(65f) }
+    var effectEngineMode by remember { mutableStateOf(SurplifeBleProtocol.EffectEngineMode.HYBRID) }
 
     var pixelCount by remember { mutableIntStateOf(initialConfig.pixelCount) }
     var colorOrder by remember { mutableStateOf(initialConfig.colorOrder) }
@@ -341,18 +343,39 @@ fun SurplifeControllerScreen() {
                     selectedEffectId = selectedEffectId,
                     speed = effectSpeed,
                     brightness = brightness,
+                    isEffectPlaying = isEffectPlaying,
+                    engineMode = effectEngineMode,
+                    onEngineModeChange = { newMode ->
+                        effectEngineMode = newMode
+                        bleManager.startSpiEffect(
+                            selectedEffectId,
+                            effectSpeed.toInt(),
+                            brightness.toInt(),
+                            packetMode,
+                            newMode
+                        )
+                    },
                     onSelectEffect = { id ->
                         selectedEffectId = id
                         isPowerOn = true
-                        bleManager.setSpiEffect(id, effectSpeed.toInt(), brightness.toInt(), packetMode)
+                        bleManager.startSpiEffect(
+                            id,
+                            effectSpeed.toInt(),
+                            brightness.toInt(),
+                            packetMode,
+                            effectEngineMode
+                        )
+                    },
+                    onStopEffect = {
+                        bleManager.stopAppEffectLoop()
                     },
                     onSpeedChange = { newSpeed ->
                         effectSpeed = newSpeed
-                        bleManager.setSpiEffect(selectedEffectId, newSpeed.toInt(), brightness.toInt(), packetMode)
+                        bleManager.updateEffectParams(newSpeed.toInt(), brightness.toInt())
                     },
                     onBrightnessChange = { newBright ->
                         brightness = newBright
-                        bleManager.setSpiEffect(selectedEffectId, effectSpeed.toInt(), newBright.toInt(), packetMode)
+                        bleManager.updateEffectParams(effectSpeed.toInt(), newBright.toInt())
                     }
                 )
 
@@ -404,7 +427,7 @@ fun DeviceConnectionTab(
     onSendCustomHex: (String) -> Unit,
     onSaveFavorite: () -> Unit
 ) {
-    var customHexInput by remember { mutableStateOf("00 01 80 00 00 08 09 0B 51 01 50 64 00 00 0F C4") }
+    var customHexInput by remember { mutableStateOf("00 01 80 00 00 05 06 0B 38 25 10 64 D1") }
 
     LazyColumn(
         modifier = Modifier
@@ -451,16 +474,6 @@ fun DeviceConnectionTab(
                             )
                         }
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onRunProberClick,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
-                        ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Test SPI Symphony Animation", fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = onSaveFavorite,
                             modifier = Modifier.fillMaxWidth()
@@ -778,10 +791,16 @@ fun SpiEffectsTab(
     selectedEffectId: Int,
     speed: Float,
     brightness: Float,
+    isEffectPlaying: Boolean,
+    engineMode: SurplifeBleProtocol.EffectEngineMode,
+    onEngineModeChange: (SurplifeBleProtocol.EffectEngineMode) -> Unit,
     onSelectEffect: (Int) -> Unit,
+    onStopEffect: () -> Unit,
     onSpeedChange: (Float) -> Unit,
     onBrightnessChange: (Float) -> Unit
 ) {
+    val engineModes = remember { SurplifeBleProtocol.EffectEngineMode.values().toList() }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -794,6 +813,33 @@ fun SpiEffectsTab(
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Effect Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        if (isEffectPlaying) {
+                            FilledTonalButton(onClick = onStopEffect) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop")
+                                Spacer(Modifier.width(4.dp))
+                                Text("Stop Animation")
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(engineModes) { mode ->
+                            FilterChip(
+                                selected = engineMode == mode,
+                                onClick = { onEngineModeChange(mode) },
+                                label = { Text(mode.label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
                     Text("Animation Speed: ${speed.toInt()}%", fontWeight = FontWeight.SemiBold)
                     Slider(value = speed, onValueChange = onSpeedChange, valueRange = 1f..100f)
 
@@ -805,14 +851,14 @@ fun SpiEffectsTab(
 
         item {
             Text(
-                "Addressable SPI Symphony Modes",
+                "Tap an Effect to Start Animating",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
         }
 
         items(SurplifeBleProtocol.BUILT_IN_EFFECTS) { effect ->
-            val isSelected = effect.id == selectedEffectId
+            val isSelected = effect.id == selectedEffectId && isEffectPlaying
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = if (isSelected) Color(0xFF1D4ED8)
@@ -838,9 +884,11 @@ fun SpiEffectsTab(
                             color = Color(0xFFCBD5E1)
                         )
                     }
-                    if (isSelected) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Active")
-                    }
+                    Icon(
+                        if (isSelected) Icons.Default.Bolt else Icons.Default.PlayArrow,
+                        contentDescription = "Play",
+                        tint = if (isSelected) Color(0xFF4ADE80) else Color(0xFF94A3B8)
+                    )
                 }
             }
         }
