@@ -63,11 +63,6 @@ import com.adam.surplifespi.service.SurplifeBridgeService
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = DevicePreferences(this)
-        val cfg = prefs.loadConfig()
-        if (cfg.webhookEnabled) {
-            SurplifeBridgeService.startBridge(this, cfg.webhookPort)
-        }
         setContent {
             SurplifeTheme {
                 SurplifeControllerScreen()
@@ -111,6 +106,12 @@ fun SurplifeControllerScreen() {
     val webhookServer = remember { SurplifeBridgeService.getOrCreateWebhookServer(context) }
     val prefs = remember { DevicePreferences(context) }
     val initialConfig = remember { prefs.loadConfig() }
+
+    LaunchedEffect(Unit) {
+        if (initialConfig.webhookEnabled) {
+            SurplifeBridgeService.startBridge(context, initialConfig.webhookPort)
+        }
+    }
 
     val connectionStatus by bleManager.connectionStatus.collectAsState()
     val scannedDevices by bleManager.scannedDevices.collectAsState()
