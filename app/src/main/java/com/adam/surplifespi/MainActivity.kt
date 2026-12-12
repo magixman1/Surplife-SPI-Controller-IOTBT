@@ -117,6 +117,7 @@ fun SurplifeControllerScreen() {
     val scannedDevices by bleManager.scannedDevices.collectAsState()
     val connectedName by bleManager.connectedDeviceName.collectAsState()
     val connectedAddress by bleManager.connectedDeviceAddress.collectAsState()
+    val activeDeviceFamily by bleManager.activeDeviceFamily.collectAsState()
     val statusMessage by bleManager.statusMessage.collectAsState()
     val gattDebugInfo by bleManager.gattDebugInfo.collectAsState()
     val lastTxHex by bleManager.lastTxHex.collectAsState()
@@ -201,7 +202,7 @@ fun SurplifeControllerScreen() {
                 title = {
                     Column {
                         Text(
-                            "Surplife IOTBT625",
+                            "Surplife & MELK LED",
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp
                         )
@@ -293,6 +294,7 @@ fun SurplifeControllerScreen() {
                     connectionStatus = connectionStatus,
                     connectedName = connectedName,
                     connectedAddress = connectedAddress,
+                    activeDeviceFamily = activeDeviceFamily,
                     scannedDevices = scannedDevices,
                     savedAddress = savedAddress,
                     savedName = savedName,
@@ -313,7 +315,7 @@ fun SurplifeControllerScreen() {
                     },
                     onSaveFavorite = {
                         val addr = connectedAddress
-                        val nm = connectedName ?: "IOTBT625"
+                        val nm = connectedName ?: "LED Controller"
                         if (!addr.isNullOrBlank()) {
                             prefs.saveController(addr, nm, pixelCount, colorOrder, icType, packetMode)
                             savedAddress = addr
@@ -371,6 +373,7 @@ fun SurplifeControllerScreen() {
                             selectedEffectId,
                             effectSpeed.toInt(),
                             brightness.toInt(),
+                            colorOrder,
                             packetMode,
                             newMode
                         )
@@ -382,6 +385,7 @@ fun SurplifeControllerScreen() {
                             id,
                             effectSpeed.toInt(),
                             brightness.toInt(),
+                            colorOrder,
                             packetMode,
                             effectEngineMode
                         )
@@ -404,6 +408,7 @@ fun SurplifeControllerScreen() {
                     localIp = webhookServer.getLocalIpAddress(),
                     port = serverPort,
                     savedControllerAddress = savedAddress,
+                    savedControllerName = savedName,
                     webhookLogs = webhookLogs,
                     onToggleServer = { enable ->
                         prefs.saveWebhookSettings(serverPort, enable)
@@ -430,7 +435,7 @@ fun SurplifeControllerScreen() {
                         if (!addr.isNullOrBlank()) {
                             prefs.saveController(
                                 addr,
-                                connectedName ?: "IOTBT625",
+                                connectedName ?: "LED Controller",
                                 pixelCount,
                                 colorOrder,
                                 icType,
@@ -450,6 +455,7 @@ fun SmartThingsWebhookTab(
     localIp: String,
     port: Int,
     savedControllerAddress: String,
+    savedControllerName: String,
     webhookLogs: List<String>,
     onToggleServer: (Boolean) -> Unit
 ) {
@@ -507,8 +513,8 @@ fun SmartThingsWebhookTab(
                             )
                             Text(
                                 if (savedControllerAddress.isNotBlank())
-                                    "Auto-reconnects to $savedControllerAddress"
-                                else "Connect to IOTBT625 once in Device tab to save MAC",
+                                    "Target: $savedControllerName ($savedControllerAddress)"
+                                else "Connect to IOTBT625 or MELK-OA10 once to save",
                                 fontSize = 12.sp,
                                 color = Color(0xFF94A3B8)
                             )
@@ -604,6 +610,7 @@ fun DeviceConnectionTab(
     connectionStatus: ConnectionStatus,
     connectedName: String?,
     connectedAddress: String?,
+    activeDeviceFamily: SurplifeBleProtocol.DeviceFamily,
     scannedDevices: List<ScannedBleDevice>,
     savedAddress: String,
     savedName: String,
@@ -617,7 +624,12 @@ fun DeviceConnectionTab(
     onSendCustomHex: (String) -> Unit,
     onSaveFavorite: () -> Unit
 ) {
-    var customHexInput by remember { mutableStateOf("00 01 80 00 00 04 05 0B 71 23 0F A3") }
+    val defaultHex = if (activeDeviceFamily == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM) {
+        "7E 04 04 01 00 01 FF 00 EF"
+    } else {
+        "00 01 80 00 00 04 05 0B 71 23 0F A3"
+    }
+    var customHexInput by remember(activeDeviceFamily) { mutableStateOf(defaultHex) }
 
     LazyColumn(
         modifier = Modifier
@@ -640,13 +652,13 @@ fun DeviceConnectionTab(
                         ) {
                             Column {
                                 Text(
-                                    "ACTIVE CONTROLLER",
+                                    "ACTIVE: ${activeDeviceFamily.label.uppercase()}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF4ADE80)
                                 )
                                 Text(
-                                    connectedName ?: "IOTBT625",
+                                    connectedName ?: "LED Controller",
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -684,7 +696,7 @@ fun DeviceConnectionTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            "IOTBT625 Zengge 0x0B Monitor",
+                            "BLE Protocol & Packet Monitor",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = Color(0xFF38BDF8)
@@ -727,7 +739,7 @@ fun DeviceConnectionTab(
                         OutlinedTextField(
                             value = customHexInput,
                             onValueChange = { customHexInput = it },
-                            label = { Text("Raw HEX to 0xFF01", fontSize = 11.sp) },
+                            label = { Text("Raw HEX Frame", fontSize = 11.sp) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
@@ -794,7 +806,7 @@ fun DeviceConnectionTab(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (connectionStatus == ConnectionStatus.SCANNING) "Stop Scan"
-                    else "Scan for IOTBT625 Strip"
+                    else "Scan for IOTBT625 & MELK-OA10"
                 )
             }
         }
@@ -809,9 +821,10 @@ fun DeviceConnectionTab(
         }
 
         items(scannedDevices) { device ->
+            val tag = device.deviceTypeTag
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = if (device.isLikelySurplife) Color(0xFF17253B)
+                    containerColor = if (tag != null) Color(0xFF17253B)
                     else MaterialTheme.colorScheme.surface
                 ),
                 shape = RoundedCornerShape(12.dp),
@@ -829,14 +842,14 @@ fun DeviceConnectionTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(device.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            if (device.isLikelySurplife) {
+                            if (tag != null) {
                                 Spacer(Modifier.width(8.dp))
                                 Surface(
-                                    color = Color(0xFF0284C7),
+                                    color = if (tag.contains("MELK")) Color(0xFF7C3AED) else Color(0xFF0284C7),
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        "SURPLIFE / IOTBT",
+                                        tag,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1114,47 +1127,15 @@ fun SpiHardwareSetupTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        "IOTBT625 SPI Strip Calibration",
+                        "LED Strip & Color Order Setup",
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp
                     )
                     Text(
-                        "Configure Pixel QTY (≤ 2048), IC protocol, and packet framing.",
+                        "Applies to both IOTBT625 (SPI) and MELK-OA10 (RGB channel order).",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8)
                     )
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Text("BLE Protocol Framing", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(packetModes) { mode ->
-                            FilterChip(
-                                selected = packetMode == mode,
-                                onClick = { onPacketModeChange(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Text("Pixel Quantity: $pixelCount LEDs", fontWeight = FontWeight.SemiBold)
-                    Slider(
-                        value = pixelCount.toFloat(),
-                        onValueChange = { onPixelCountChange(it.toInt()) },
-                        valueRange = 1f..2048f
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(30, 60, 150, 300, 600).forEach { presetCount ->
-                            FilterChip(
-                                selected = pixelCount == presetCount,
-                                onClick = { onPixelCountChange(presetCount) },
-                                label = { Text("$presetCount") }
-                            )
-                        }
-                    }
 
                     Spacer(Modifier.height(16.dp))
 
@@ -1176,7 +1157,25 @@ fun SpiHardwareSetupTab(
 
                     Spacer(Modifier.height(16.dp))
 
-                    Text("Addressable LED Chipset (IC)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("IOTBT625 Pixel Quantity: $pixelCount LEDs", fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = pixelCount.toFloat(),
+                        onValueChange = { onPixelCountChange(it.toInt()) },
+                        valueRange = 1f..2048f
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(30, 60, 150, 300, 600).forEach { presetCount ->
+                            FilterChip(
+                                selected = pixelCount == presetCount,
+                                onClick = { onPixelCountChange(presetCount) },
+                                label = { Text("$presetCount") }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Text("IOTBT625 Addressable IC", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(icTypes) { ic ->
@@ -1184,6 +1183,20 @@ fun SpiHardwareSetupTab(
                                 selected = icType == ic,
                                 onClick = { onIcTypeChange(ic) },
                                 label = { Text(ic.label) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Text("IOTBT625 BLE Framing", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(packetModes) { mode ->
+                            FilterChip(
+                                selected = packetMode == mode,
+                                onClick = { onPacketModeChange(mode) },
+                                label = { Text(mode.label) }
                             )
                         }
                     }
@@ -1197,7 +1210,7 @@ fun SpiHardwareSetupTab(
                     ) {
                         Icon(Icons.Default.Send, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Write Calibration to IOTBT625")
+                        Text("Save & Apply Hardware Setup")
                     }
                 }
             }

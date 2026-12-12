@@ -30,7 +30,7 @@ data class ScannedBleDevice(
     val name: String,
     val address: String,
     val rssi: Int,
-    val isLikelySurplife: Boolean
+    val deviceTypeTag: String?
 )
 
 enum class ConnectionStatus {
@@ -71,7 +71,10 @@ class SurplifeBleManager private constructor(context: Context) {
     private val _connectedDeviceAddress = MutableStateFlow<String?>(null)
     val connectedDeviceAddress: StateFlow<String?> = _connectedDeviceAddress.asStateFlow()
 
-    private val _statusMessage = MutableStateFlow("Ready to scan for IOTBT625")
+    private val _activeDeviceFamily = MutableStateFlow(SurplifeBleProtocol.DeviceFamily.SURPLIFE_IOTBT)
+    val activeDeviceFamily: StateFlow<SurplifeBleProtocol.DeviceFamily> = _activeDeviceFamily.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow("Ready to scan (IOTBT625 & MELK-OA10)")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
     private val _gattDebugInfo = MutableStateFlow("Not connected yet")
@@ -110,6 +113,7 @@ class SurplifeBleManager private constructor(context: Context) {
     private var activeEffectId = 1
     private var activeEffectSpeed = 65
     private var activeEffectBrightness = 100
+    private var activeColorOrder = SurplifeBleProtocol.ColorOrder.GRB
     private var animTick = 0
 
     private val effectTicker = object : Runnable {
@@ -133,17 +137,23 @@ class SurplifeBleManager private constructor(context: Context) {
         _probeLog.value = updated
     }
 
+    private fun detectDeviceTag(rawName: String): String? {
+        val lower = rawName.lowercase()
+        return when {
+            lower.contains("iotbt") || lower.contains("surplife") || lower.contains("lednet") || lower.contains("zengge") ->
+                "SURPLIFE / IOTBT"
+            lower.contains("melk") || lower.contains("elk") || lower.contains("bledom") ->
+                "MELK / BLEDOM"
+            else -> null
+        }
+    }
+
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val device = result.device ?: return
             val address = device.address ?: return
             val rawName = result.scanRecord?.deviceName ?: device.name ?: "Unknown BLE Device"
-
-            val lower = rawName.lowercase()
-            val isSurplife = lower.contains("iotbt") ||
-                lower.contains("lednet") ||
-                lower.contains("surplife") ||
-                lower.contains("zengge")
+            val tag = detectDeviceTag(rawName)
 
             val currentList = _scannedDevices.value.toMutableList()
             val existingIndex = currentList.indexOfFirst { it.address == address }
@@ -151,7 +161,7 @@ class SurplifeBleManager private constructor(context: Context) {
                 name = rawName,
                 address = address,
                 rssi = result.rssi,
-                isLikelySurplife = isSurplife
+                deviceTypeTag = tag
             )
 
             if (existingIndex >= 0) {
@@ -161,7 +171,7 @@ class SurplifeBleManager private constructor(context: Context) {
             }
 
             _scannedDevices.value = currentList.sortedWith(
-                compareByDescending<ScannedBleDevice> { it.isLikelySurplife }
+                compareByDescending<ScannedBleDevice> { it.deviceTypeTag != null }
                     .thenByDescending { it.rssi }
             )
         }
@@ -183,21 +193,27 @@ class SurplifeBleManager private constructor(context: Context) {
 
         _scannedDevices.value = emptyList()
         _connectionStatus.value = ConnectionStatus.SCANNING
-        _statusMessage.value = "Scanning for IOTBT625..."
+        _statusMessage.value = "Scanning for IOTBT625 & MELK-OA10..."
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
-        scanner.startScan(null, settings, scanCallback)
+        try {
+            scanner.startScan(null, settings, scanCallback)
+        } catch (e: SecurityException) {
+            _connectionStatus.value = ConnectionStatus.DISCONNECTED
+            _statusMessage.value = "Missing Bluetooth scan permission"
+            return
+        }
 
         handler.postDelayed({
             if (_connectionStatus.value == ConnectionStatus.SCANNING) {
                 stopScan()
                 _statusMessage.value = if (_scannedDevices.value.isEmpty()) {
-                    "No devices found. Check 5V USB power."
+                    "No devices found. Check strip power."
                 } else {
-                    "Scan complete. Tap IOTBT625 to connect."
+                    "Scan complete. Tap IOTBT625 or MELK-OA10."
                 }
             }
         }, 12000L)
@@ -227,11 +243,25 @@ class SurplifeBleManager private constructor(context: Context) {
         _probeLog.value = emptyList()
         _lastRxHex.value = "None"
         _connectionStatus.value = ConnectionStatus.CONNECTING
-        _connectedDeviceName.value = displayName ?: device.name ?: "IOTBT625"
+        val resolvedName = displayName ?: device.name ?: "LED Controller"
+        _connectedDeviceName.value = resolvedName
         _connectedDeviceAddress.value = address
-        _statusMessage.value = "Connecting to ${_connectedDeviceName.value}..."
 
-        bluetoothGatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        val lower = resolvedName.lowercase()
+        if (lower.contains("melk") || lower.contains("elk") || lower.contains("bledom")) {
+            _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM
+        } else {
+            _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.SURPLIFE_IOTBT
+        }
+
+        _statusMessage.value = "Connecting to $resolvedName..."
+
+        try {
+            bluetoothGatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: SecurityException) {
+            _connectionStatus.value = ConnectionStatus.DISCONNECTED
+            _statusMessage.value = "Missing Bluetooth connect permission"
+        }
     }
 
     fun disconnect(silent: Boolean = false) {
@@ -258,7 +288,7 @@ class SurplifeBleManager private constructor(context: Context) {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 appendLog("BLE Connected (status=$status)")
-                _statusMessage.value = "Requesting MTU & discovering services..."
+                _statusMessage.value = "Discovering GATT services..."
                 gatt.requestMtu(247)
                 handler.postDelayed({ gatt.discoverServices() }, 400L)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -278,16 +308,53 @@ class SurplifeBleManager private constructor(context: Context) {
                 return
             }
 
-            val zenggeSvc = gatt.getService(SurplifeBleProtocol.ZENGGE_SERVICE_UUID)
-            val writeChar = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_WRITE_UUID)
-            val notifyChar = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_NOTIFY_UUID)
+            // 1. Check for MELK-OA10 / ELK-BLEDOM service (0xFFF0 -> Write 0xFFF3, Notify 0xFFF4)
+            val melkSvc = gatt.getService(SurplifeBleProtocol.MELK_SERVICE_UUID)
+            val melkWrite = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_WRITE_UUID)
+            val melkNotify = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_NOTIFY_UUID)
 
-            ledWriteCharacteristic = writeChar
-            val propsVal = writeChar?.properties ?: 0
-            _gattDebugInfo.value = if (writeChar != null) {
-                "Svc 0xFFFF -> Write 0xFF01 (props=0x${propsVal.toString(16)}), Notify 0xFF02"
+            // 2. Check for Surplife / Zengge IOTBT625 service (0xFFFF -> Write 0xFF01, Notify 0xFF02)
+            val zenggeSvc = gatt.getService(SurplifeBleProtocol.ZENGGE_SERVICE_UUID)
+            val zenggeWrite = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_WRITE_UUID)
+            val zenggeNotify = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_NOTIFY_UUID)
+
+            val notifyChar: BluetoothGattCharacteristic?
+            if (melkWrite != null) {
+                _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM
+                ledWriteCharacteristic = melkWrite
+                notifyChar = melkNotify
+                _gattDebugInfo.value = "MELK-OA10 Mode: Svc 0xFFF0 -> Write 0xFFF3 (0x7E..0xEF)"
+            } else if (zenggeWrite != null) {
+                _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.SURPLIFE_IOTBT
+                ledWriteCharacteristic = zenggeWrite
+                notifyChar = zenggeNotify
+                _gattDebugInfo.value = "Surplife Mode: Svc 0xFFFF -> Write 0xFF01 (0x0B frame)"
             } else {
-                "Warning: Svc 0xFFFF / 0xFF01 not found"
+                // Fallback: find any custom writable characteristic
+                var fallbackWrite: BluetoothGattCharacteristic? = null
+                var fallbackNotify: BluetoothGattCharacteristic? = null
+                for (svc in gatt.services) {
+                    val sUuid = svc.uuid.toString().lowercase()
+                    if (sUuid.startsWith("00001800") || sUuid.startsWith("00001801")) continue
+                    for (ch in svc.characteristics) {
+                        val props = ch.properties
+                        if (fallbackWrite == null && ((props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+                                    (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0)
+                        ) {
+                            fallbackWrite = ch
+                        }
+                        if (fallbackNotify == null && (props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+                            fallbackNotify = ch
+                        }
+                    }
+                }
+                ledWriteCharacteristic = fallbackWrite
+                notifyChar = fallbackNotify
+                _gattDebugInfo.value = if (fallbackWrite != null) {
+                    "Fallback Svc -> Write ${fallbackWrite.uuid.toString().substring(4, 8).uppercase()}"
+                } else {
+                    "Warning: No writable LED characteristic found"
+                }
             }
 
             if (notifyChar != null) {
@@ -308,7 +375,9 @@ class SurplifeBleManager private constructor(context: Context) {
             handler.postDelayed({
                 if (ledWriteCharacteristic != null) {
                     _connectionStatus.value = ConnectionStatus.CONNECTED
-                    _statusMessage.value = "Connected to ${_connectedDeviceName.value}"
+                    val modeLabel = if (_activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM)
+                        "MELK-OA10" else "IOTBT625"
+                    _statusMessage.value = "Connected (${_connectedDeviceName.value} • $modeLabel)"
                     runProtocolProber()
                 }
             }, 350L)
@@ -477,12 +546,20 @@ class SurplifeBleManager private constructor(context: Context) {
             }
         }
 
-        val pkt = SurplifeBleProtocol.buildFastColorPacket(r, g, b, bright, nextSeq())
+        val pkt = SurplifeBleProtocol.buildFastColorPacket(
+            r = r,
+            g = g,
+            b = b,
+            brightnessPercent = bright,
+            colorOrder = activeColorOrder,
+            sequence = nextSeq(),
+            family = _activeDeviceFamily.value
+        )
         enqueuePacket(pkt)
     }
 
     fun runProtocolProber() {
-        val probes = SurplifeBleProtocol.buildProbeSequence(nextSeq())
+        val probes = SurplifeBleProtocol.buildProbeSequence(nextSeq(), _activeDeviceFamily.value)
         probes.forEachIndexed { idx, (label, pkt) ->
             handler.postDelayed({
                 appendLog("TX [$label]: ${SurplifeBleProtocol.bytesToHex(pkt)}")
@@ -500,7 +577,7 @@ class SurplifeBleManager private constructor(context: Context) {
         }
         appendLog("TX [Custom]: ${SurplifeBleProtocol.bytesToHex(bytes)}")
         enqueuePacket(bytes)
-        _statusMessage.value = "Sent ${bytes.size} bytes to 0xFF01"
+        _statusMessage.value = "Sent ${bytes.size} bytes"
     }
 
     fun setPower(
@@ -511,7 +588,12 @@ class SurplifeBleManager private constructor(context: Context) {
         if (!turnOn) {
             stopAppEffectLoop()
         }
-        val pkts = SurplifeBleProtocol.buildPowerPackets(turnOn, nextSeq(), mode)
+        val pkts = SurplifeBleProtocol.buildPowerPackets(
+            turnOn = turnOn,
+            sequence = nextSeq(),
+            mode = mode,
+            family = _activeDeviceFamily.value
+        )
         pkts.forEach { enqueuePacket(it) }
     }
 
@@ -524,6 +606,7 @@ class SurplifeBleManager private constructor(context: Context) {
         mode: SurplifeBleProtocol.PacketMode = SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD
     ) {
         stopAppEffectLoop()
+        activeColorOrder = colorOrder
         _isPowerOnState.value = true
         _currentRgb.value = Triple(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
         _currentBrightness.value = brightnessPercent.coerceIn(1, 100)
@@ -535,7 +618,8 @@ class SurplifeBleManager private constructor(context: Context) {
             brightnessPercent = brightnessPercent,
             colorOrder = colorOrder,
             sequence = nextSeq(),
-            mode = mode
+            mode = mode,
+            family = _activeDeviceFamily.value
         )
         pkts.forEach { enqueuePacket(it) }
     }
@@ -544,10 +628,12 @@ class SurplifeBleManager private constructor(context: Context) {
         effectId: Int,
         speedPercent: Int = activeEffectSpeed,
         brightnessPercent: Int = _currentBrightness.value,
+        colorOrder: SurplifeBleProtocol.ColorOrder = activeColorOrder,
         packetMode: SurplifeBleProtocol.PacketMode = SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD,
         engineMode: SurplifeBleProtocol.EffectEngineMode = SurplifeBleProtocol.EffectEngineMode.HYBRID
     ) {
         _isPowerOnState.value = true
+        activeColorOrder = colorOrder
         activeEffectId = effectId.coerceIn(1, 12)
         activeEffectSpeed = speedPercent.coerceIn(1, 100)
         activeEffectBrightness = brightnessPercent.coerceIn(1, 100)
@@ -558,7 +644,8 @@ class SurplifeBleManager private constructor(context: Context) {
                 speedPercent = activeEffectSpeed,
                 brightnessPercent = activeEffectBrightness,
                 sequence = nextSeq(),
-                mode = packetMode
+                mode = packetMode,
+                family = _activeDeviceFamily.value
             )
             hwPkts.forEach { enqueuePacket(it) }
         }
@@ -589,6 +676,11 @@ class SurplifeBleManager private constructor(context: Context) {
         colorOrder: SurplifeBleProtocol.ColorOrder,
         mode: SurplifeBleProtocol.PacketMode
     ) {
+        activeColorOrder = colorOrder
+        if (_activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM) {
+            _statusMessage.value = "Saved color order (${colorOrder.name}) for MELK-OA10"
+            return
+        }
         val pkts = SurplifeBleProtocol.buildSpiConfigPackets(
             pixelCount = pixelCount,
             icType = icType,

@@ -175,7 +175,6 @@ class LocalWebhookServer(
             }
         }
 
-        // Also parse JSON body if SmartThings / Home Assistant sends JSON payload
         if (body.trim().startsWith("{")) {
             runCatching {
                 val json = JSONObject(body)
@@ -242,13 +241,11 @@ class LocalWebhookServer(
                 val speed = (params["speed"] ?: "65").toIntOrNull()?.coerceIn(1, 100) ?: 65
                 val bright = (params["brightness"] ?: params["level"])?.toIntOrNull()
                     ?: bleManager.currentBrightness.value
-                bleManager.startSpiEffect(id, speed, bright, cfg.packetMode)
+                bleManager.startSpiEffect(id, speed, bright, cfg.colorOrder, cfg.packetMode)
                 logEvent("$method $rawTarget -> Effect #$id (speed=$speed%)")
                 statusJson("effect_started")
             }
             "/webhook", "/smartthings" -> {
-                // Unified SmartThings / Web Requestor JSON endpoint:
-                // e.g. {"switch":"on"} or {"command":"color","r":255,"g":0,"b":128} or {"effect":1}
                 ensureBleConnected()
                 val sw = params["switch"]?.lowercase()
                 val cmd = params["command"]?.lowercase()
@@ -265,7 +262,7 @@ class LocalWebhookServer(
                     }
                     params.containsKey("effect") -> {
                         val id = params["effect"]?.toIntOrNull()?.coerceIn(1, 12) ?: 1
-                        bleManager.startSpiEffect(id, 65, bleManager.currentBrightness.value, cfg.packetMode)
+                        bleManager.startSpiEffect(id, 65, bleManager.currentBrightness.value, cfg.colorOrder, cfg.packetMode)
                         logEvent("SmartThings JSON -> Effect #$id")
                         statusJson("effect_$id")
                     }
@@ -287,6 +284,7 @@ class LocalWebhookServer(
         val connected = bleManager.connectionStatus.value == ConnectionStatus.CONNECTED
         val power = if (bleManager.isPowerOnState.value) "on" else "off"
         val bright = bleManager.currentBrightness.value
-        return """{"ok":true,"action":"$action","ble_connected":$connected,"switch":"$power","level":$bright,"rgb":[$r,$g,$b]}"""
+        val devName = bleManager.connectedDeviceName.value ?: "none"
+        return """{"ok":true,"action":"$action","device":"$devName","ble_connected":$connected,"switch":"$power","level":$bright,"rgb":[$r,$g,$b]}"""
     }
 }

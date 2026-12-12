@@ -49,7 +49,6 @@ class SurplifeBridgeService : Service() {
                     context.startService(intent)
                 }
             } catch (_: Exception) {
-                // Fallback: start HTTP server in-process even if background foreground launch is restricted
                 getOrCreateWebhookServer(context).start(port)
             }
         }
@@ -98,7 +97,6 @@ class SurplifeBridgeService : Service() {
                 startForeground(NOTIF_ID, notification)
             }
         } catch (_: Exception) {
-            // Keep service running without crashing if OS denies foreground promotion
         }
 
         return START_STICKY
@@ -108,10 +106,10 @@ class SurplifeBridgeService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Surplife SmartThings Webhook Bridge",
+                "Surplife & MELK SmartThings Bridge",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps the local HTTP webhook and IOTBT625 BLE link active"
+                description = "Keeps the local HTTP webhook and LED BLE link active"
             }
             val mgr = getSystemService(NotificationManager::class.java)
             mgr?.createNotificationChannel(channel)
@@ -128,7 +126,7 @@ class SurplifeBridgeService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Surplife IOTBT625 Bridge Active")
+            .setContentTitle("Surplife & MELK Bridge Active")
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentIntent(pendingIntent)

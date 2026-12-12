@@ -3,11 +3,27 @@ package com.adam.surplifespi.ble
 import android.graphics.Color as AndroidColor
 import java.util.UUID
 
+/**
+ * Dual BLE LED Protocol Engine supporting:
+ *  1) Surplife / Zengge IOTBT625 (Svc 0xFFFF -> Write 0xFF01, Notify 0xFF02, 0x0B framing)
+ *  2) MELK-OA10 / ELK-BLEDOM (Svc 0xFFF0 -> Write 0xFFF3, Notify 0xFFF4, 9-byte 0x7E ... 0xEF framing)
+ */
 object SurplifeBleProtocol {
 
+    // Surplife / Zengge UUIDs
     val ZENGGE_SERVICE_UUID: UUID = UUID.fromString("0000ffff-0000-1000-8000-00805f9b34fb")
     val ZENGGE_WRITE_UUID: UUID = UUID.fromString("0000ff01-0000-1000-8000-00805f9b34fb")
     val ZENGGE_NOTIFY_UUID: UUID = UUID.fromString("0000ff02-0000-1000-8000-00805f9b34fb")
+
+    // MELK-OA10 / ELK-BLEDOM UUIDs
+    val MELK_SERVICE_UUID: UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
+    val MELK_WRITE_UUID: UUID = UUID.fromString("0000fff3-0000-1000-8000-00805f9b34fb")
+    val MELK_NOTIFY_UUID: UUID = UUID.fromString("0000fff4-0000-1000-8000-00805f9b34fb")
+
+    enum class DeviceFamily(val label: String) {
+        SURPLIFE_IOTBT("Surplife / IOTBT625"),
+        MELK_BLEDOM("MELK-OA10 / ELK-BLEDOM")
+    }
 
     enum class PacketMode(val label: String) {
         ZENGGE_0B_STD("Zengge 0x0B Frame (Standard)"),
@@ -67,6 +83,106 @@ object SurplifeBleProtocol {
         return (sum and 0xFF).toByte()
     }
 
+    // =========================================================================
+    // MELK-OA10 / ELK-BLEDOM 9-Byte Packet Builders (0x7E ... 0xEF)
+    // =========================================================================
+
+    fun buildMelkPowerPacket(turnOn: Boolean): ByteArray {
+        val stateByte: Byte = if (turnOn) 0x01 else 0x00
+        val flagByte: Byte = if (turnOn) 0x01 else 0x00
+        return byteArrayOf(
+            0x7E,
+            0x04,
+            0x04,
+            stateByte,
+            0x00,
+            flagByte,
+            0xFF.toByte(),
+            0x00,
+            0xEF.toByte()
+        )
+    }
+
+    fun buildMelkColorPacket(
+        r: Int,
+        g: Int,
+        b: Int,
+        colorOrder: ColorOrder
+    ): ByteArray {
+        val rr = r.coerceIn(0, 255)
+        val gg = g.coerceIn(0, 255)
+        val bb = b.coerceIn(0, 255)
+
+        val (c1, c2, c3) = when (colorOrder) {
+            ColorOrder.RGB -> Triple(rr, gg, bb)
+            ColorOrder.RBG -> Triple(rr, bb, gg)
+            ColorOrder.GRB -> Triple(gg, rr, bb)
+            ColorOrder.GBR -> Triple(gg, bb, rr)
+            ColorOrder.BRG -> Triple(bb, rr, gg)
+            ColorOrder.BGR -> Triple(bb, gg, rr)
+        }
+
+        return byteArrayOf(
+            0x7E,
+            0x07,
+            0x05,
+            0x03,
+            c1.toByte(),
+            c2.toByte(),
+            c3.toByte(),
+            0x10,
+            0xEF.toByte()
+        )
+    }
+
+    fun buildMelkBrightnessPacket(brightnessPercent: Int): ByteArray {
+        val level = brightnessPercent.coerceIn(0, 100).toByte()
+        return byteArrayOf(
+            0x7E,
+            0x04,
+            0x01,
+            level,
+            0x01,
+            0xFF.toByte(),
+            0xFF.toByte(),
+            0x00,
+            0xEF.toByte()
+        )
+    }
+
+    fun buildMelkHardwareEffectPackets(effectId: Int, speedPercent: Int, brightnessPercent: Int): List<ByteArray> {
+        // ELK-BLEDOM built-in modes: 0x80 (Red) .. 0x87 (7-color jump), 0x88..0x95 (crossfade/strobe)
+        val melkModeByte = (0x86 + effectId.coerceIn(1, 15)).toByte()
+        val speedVal = speedPercent.coerceIn(0, 100).toByte()
+        val modePkt = byteArrayOf(
+            0x7E,
+            0x05,
+            0x03,
+            melkModeByte,
+            0x03,
+            0xFF.toByte(),
+            0xFF.toByte(),
+            0x00,
+            0xEF.toByte()
+        )
+        val speedPkt = byteArrayOf(
+            0x7E,
+            0x04,
+            0x02,
+            speedVal,
+            0xFF.toByte(),
+            0xFF.toByte(),
+            0xFF.toByte(),
+            0x00,
+            0xEF.toByte()
+        )
+        return listOf(modePkt, speedPkt, buildMelkBrightnessPacket(brightnessPercent))
+    }
+
+    // =========================================================================
+    // Surplife / Zengge IOTBT625 Packet Builders (0x0B framing)
+    // =========================================================================
+
     fun wrapZengge0BFrame(payload: ByteArray, sequence: Int, markerByte: Byte = 0x0B): ByteArray {
         val seqByte = (sequence and 0xFF).toByte()
         val wordLen = payload.size + 1
@@ -112,19 +228,35 @@ object SurplifeBleProtocol {
         }
     }
 
-    fun buildProbeSequence(sequenceStart: Int): List<Pair<String, ByteArray>> {
-        val stateQuery = byteArrayOf(0x81.toByte(), 0x8A.toByte(), 0x8B.toByte())
-        val powerOn = byteArrayOf(0x71, 0x23, 0x0F)
-        return listOf(
-            "0x0B State Query (0x81)" to wrapZengge0BFrame(stateQuery, sequenceStart, 0x0B),
-            "0x0B Power ON (0x71)" to wrapZengge0BFrame(powerOn, sequenceStart + 1, 0x0B)
-        )
+    fun buildProbeSequence(sequenceStart: Int, family: DeviceFamily): List<Pair<String, ByteArray>> {
+        return if (family == DeviceFamily.MELK_BLEDOM) {
+            listOf(
+                "MELK Power ON (0x7E)" to buildMelkPowerPacket(true),
+                "MELK Brightness 100%" to buildMelkBrightnessPacket(100)
+            )
+        } else {
+            val stateQuery = byteArrayOf(0x81.toByte(), 0x8A.toByte(), 0x8B.toByte())
+            val powerOn = byteArrayOf(0x71, 0x23, 0x0F)
+            listOf(
+                "0x0B State Query (0x81)" to wrapZengge0BFrame(stateQuery, sequenceStart, 0x0B),
+                "0x0B Power ON (0x71)" to wrapZengge0BFrame(powerOn, sequenceStart + 1, 0x0B)
+            )
+        }
     }
 
-    fun buildPowerPackets(turnOn: Boolean, sequence: Int, mode: PacketMode): List<ByteArray> {
-        val state: Byte = if (turnOn) 0x23 else 0x24
-        val payload = byteArrayOf(0x71, state, 0x0F)
-        return formatForMode(payload, sequence, mode)
+    fun buildPowerPackets(
+        turnOn: Boolean,
+        sequence: Int,
+        mode: PacketMode,
+        family: DeviceFamily
+    ): List<ByteArray> {
+        return if (family == DeviceFamily.MELK_BLEDOM) {
+            listOf(buildMelkPowerPacket(turnOn))
+        } else {
+            val state: Byte = if (turnOn) 0x23 else 0x24
+            val payload = byteArrayOf(0x71, state, 0x0F)
+            formatForMode(payload, sequence, mode)
+        }
     }
 
     fun buildFastColorPacket(
@@ -132,8 +264,20 @@ object SurplifeBleProtocol {
         g: Int,
         b: Int,
         brightnessPercent: Int,
-        sequence: Int
+        colorOrder: ColorOrder,
+        sequence: Int,
+        family: DeviceFamily
     ): ByteArray {
+        if (family == DeviceFamily.MELK_BLEDOM) {
+            val scale = (brightnessPercent.coerceIn(1, 100)) / 100f
+            return buildMelkColorPacket(
+                (r * scale).toInt(),
+                (g * scale).toInt(),
+                (b * scale).toInt(),
+                colorOrder
+            )
+        }
+
         val hsv = FloatArray(3)
         AndroidColor.RGBToHSV(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255), hsv)
         val hueHalf = ((hsv[0] / 2f).toInt()).coerceIn(0, 180).toByte()
@@ -164,8 +308,16 @@ object SurplifeBleProtocol {
         brightnessPercent: Int,
         colorOrder: ColorOrder,
         sequence: Int,
-        mode: PacketMode
+        mode: PacketMode,
+        family: DeviceFamily
     ): List<ByteArray> {
+        if (family == DeviceFamily.MELK_BLEDOM) {
+            return listOf(
+                buildMelkColorPacket(r, g, b, colorOrder),
+                buildMelkBrightnessPacket(brightnessPercent)
+            )
+        }
+
         val scale = (brightnessPercent.coerceIn(1, 100)) / 100f
         val sr = (r.coerceIn(0, 255) * scale).toInt()
         val sg = (g.coerceIn(0, 255) * scale).toInt()
@@ -220,8 +372,13 @@ object SurplifeBleProtocol {
         speedPercent: Int,
         brightnessPercent: Int,
         sequence: Int,
-        mode: PacketMode
+        mode: PacketMode,
+        family: DeviceFamily
     ): List<ByteArray> {
+        if (family == DeviceFamily.MELK_BLEDOM) {
+            return buildMelkHardwareEffectPackets(effectId, speedPercent, brightnessPercent)
+        }
+
         val modeByte = (0x24 + effectId.coerceIn(1, 30)).toByte()
         val speedInv = (32 - ((speedPercent.coerceIn(1, 100) * 31) / 100)).coerceIn(1, 31).toByte()
         val speedPct = speedPercent.coerceIn(1, 100).toByte()
