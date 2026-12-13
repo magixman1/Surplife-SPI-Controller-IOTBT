@@ -30,5 +30,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SurplifeAndMelk-v10-debug
+          name: SurplifeAndMelk-v12-MELK-FX-debug
           path: app/build/outputs/apk/debug/app-debug.apk
