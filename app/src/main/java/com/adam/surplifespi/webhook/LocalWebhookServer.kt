@@ -37,6 +37,10 @@ class LocalWebhookServer(
     private val _webhookLogs = MutableStateFlow<List<String>>(emptyList())
     val webhookLogs: StateFlow<List<String>> = _webhookLogs.asStateFlow()
 
+    private val zoneState = mutableListOf<Triple<Int, Int, Int>>().apply {
+        repeat(30) { add(Triple(56, 189, 248)) }
+    }
+
     private fun logEvent(msg: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         _webhookLogs.value = (_webhookLogs.value + "[$ts] $msg").takeLast(12)
@@ -227,6 +231,34 @@ class LocalWebhookServer(
                 logEvent("$method $rawTarget -> RGB($finalR,$finalG,$finalB) @ $bright%")
                 statusJson("color_set")
             }
+            "/zone" -> {
+                ensureBleConnected()
+                val zoneIdx = ((params["id"] ?: params["zone"] ?: "1").toIntOrNull() ?: 1).coerceIn(1, 30) - 1
+                val hex = params["hex"]?.removePrefix("#")
+                var r = params["r"]?.toIntOrNull()
+                var g = params["g"]?.toIntOrNull()
+                var b = params["b"]?.toIntOrNull()
+                if (!hex.isNullOrBlank() && hex.length == 6) {
+                    r = hex.substring(0, 2).toIntOrNull(16)
+                    g = hex.substring(2, 4).toIntOrNull(16)
+                    b = hex.substring(4, 6).toIntOrNull(16)
+                }
+                val finalR = (r ?: 255).coerceIn(0, 255)
+                val finalG = (g ?: 255).coerceIn(0, 255)
+                val finalB = (b ?: 255).coerceIn(0, 255)
+                zoneState[zoneIdx] = Triple(finalR, finalG, finalB)
+
+                val numZones = (cfg.pixelCount / 10).coerceIn(1, 30)
+                bleManager.applyZoneColors(
+                    zoneColors = zoneState.take(numZones),
+                    ledsPerZone = 10,
+                    brightnessPercent = bleManager.currentBrightness.value,
+                    colorOrder = cfg.colorOrder,
+                    mode = cfg.packetMode
+                )
+                logEvent("$method $rawTarget -> Zone #${zoneIdx + 1} RGB($finalR,$finalG,$finalB)")
+                statusJson("zone_${zoneIdx + 1}_set")
+            }
             "/brightness", "/dimmer" -> {
                 ensureBleConnected()
                 val level = (params["level"] ?: params["brightness"] ?: "100").toIntOrNull()?.coerceIn(1, 100) ?: 100
@@ -237,12 +269,12 @@ class LocalWebhookServer(
             }
             "/effect" -> {
                 ensureBleConnected()
-                val id = (params["id"] ?: params["mode"] ?: "1").toIntOrNull()?.coerceIn(1, 16) ?: 1
+                val id = (params["id"] ?: params["mode"] ?: "1").toIntOrNull()?.coerceIn(1, 12) ?: 1
                 val speed = (params["speed"] ?: "32").toIntOrNull()?.coerceIn(1, 100) ?: 32
                 val bright = (params["brightness"] ?: params["level"])?.toIntOrNull()
                     ?: bleManager.currentBrightness.value
                 bleManager.startSpiEffect(id, speed, bright, cfg.colorOrder, cfg.packetMode)
-                logEvent("$method $rawTarget -> Effect #$id (speed=$speed%)")
+                logEvent("$method $rawTarget -> Autonomous FX #$id (speed=$speed%)")
                 statusJson("effect_started")
             }
             "/webhook", "/smartthings" -> {
@@ -260,10 +292,13 @@ class LocalWebhookServer(
                         logEvent("SmartThings JSON -> OFF")
                         statusJson("off")
                     }
+                    params.containsKey("zone") -> {
+                        dispatchRoute(method, "/zone", body)
+                    }
                     params.containsKey("effect") -> {
-                        val id = params["effect"]?.toIntOrNull()?.coerceIn(1, 16) ?: 1
+                        val id = params["effect"]?.toIntOrNull()?.coerceIn(1, 12) ?: 1
                         bleManager.startSpiEffect(id, 32, bleManager.currentBrightness.value, cfg.colorOrder, cfg.packetMode)
-                        logEvent("SmartThings JSON -> Effect #$id")
+                        logEvent("SmartThings JSON -> Autonomous FX #$id")
                         statusJson("effect_$id")
                     }
                     params.containsKey("r") || params.containsKey("hex") -> {

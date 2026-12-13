@@ -4,7 +4,7 @@ import android.graphics.Color as AndroidColor
 import java.util.UUID
 
 /**
- * Dual BLE LED Protocol Engine supporting:
+ * Dual BLE LED Protocol Engine:
  *  1) Surplife / Zengge IOTBT625 (Svc 0xFFFF -> Write 0xFF01, Notify 0xFF02, 0x0B framing)
  *  2) MELK-OA10 / ELK-BLEDOM (Svc 0xFFF0 -> Write 0xFFF3, Notify 0xFFF4, 9-byte 0x7E ... 0xEF framing)
  */
@@ -30,9 +30,9 @@ object SurplifeBleProtocol {
     }
 
     enum class EffectEngineMode(val label: String) {
-        HYBRID("Hybrid (Hardware + App Engine)"),
-        APP_ENGINE_ONLY("App Live Engine (Guaranteed)"),
-        HARDWARE_ONLY("Controller Hardware Opcodes Only")
+        HARDWARE_AUTONOMOUS("Sprzętowy (Działa bez BT)"),
+        HYBRID("Hybrydowy (Sprzęt + Aplikacja)"),
+        APP_STREAM_ONLY("Strumień z aplikacji (Wymaga BT)")
     }
 
     enum class ColorOrder(val label: String, val code: Byte) {
@@ -56,27 +56,79 @@ object SurplifeBleProtocol {
         val id: Int,
         val name: String,
         val category: String,
-        val hwSurplifeModeId: Int
+        val symphonyModeId: Int,
+        val customStyle: Int,
+        val melkLegacyMode: Byte,
+        val melkV4Index: Byte,
+        val palette: List<Triple<Int, Int, Int>>
     )
 
-    // Includes the 4 featured effects from Surplife "Podstawowe" (IDs 1..4) + 12 additional effects
+    // Autonomiczne efekty zapisywane w pamięci kontrolera (działają po wyłączeniu Bluetooth!)
+    // Zawiera mapowanie dla IOTBT625 oraz MELK-OA10 (zarówno tryb 0x80..0x95 jak i LotusLantern/BLEDOM-V4 0x01..0x1F)
     val BUILT_IN_EFFECTS = listOf(
-        BuiltInEffect(1, "Automatyczne odtwarzanie (Auto Loop)", "Podstawowe", 0x01),
-        BuiltInEffect(2, "Magiczne przód (Magic Forward)", "Podstawowe", 0x02),
-        BuiltInEffect(3, "Magiczne tył (Magic Reverse)", "Podstawowe", 0x03),
-        BuiltInEffect(4, "Energia 7 kolorów (7-Color Energy)", "Podstawowe", 0x04),
-        BuiltInEffect(5, "Rainbow Spectrum Cycle", "Symphony", 0x05),
-        BuiltInEffect(6, "Breathing Pulse", "Calm", 0x06),
-        BuiltInEffect(7, "Cyberpunk Neon Fade", "Dynamic", 0x07),
-        BuiltInEffect(8, "Warm Candle / Fire Flicker", "Ambient", 0x08),
-        BuiltInEffect(9, "Police Red/Blue Strobe", "Party", 0x09),
-        BuiltInEffect(10, "Ocean Deep Wave", "Calm", 0x0A),
-        BuiltInEffect(11, "Aurora Borealis", "Symphony", 0x0B),
-        BuiltInEffect(12, "Sunset Horizon", "Ambient", 0x0C),
-        BuiltInEffect(13, "Club Strobe Flash", "Party", 0x0D),
-        BuiltInEffect(14, "Emerald Forest Pulse", "Calm", 0x0E),
-        BuiltInEffect(15, "RGB Primary Jump", "Party", 0x0F),
-        BuiltInEffect(16, "Pastel Dream Fade", "Symphony", 0x10)
+        BuiltInEffect(
+            1, "Automatyczne odtwarzanie (Auto Loop)", "Podstawowe", 1, 0x01,
+            0x87.toByte(), 0x01,
+            listOf(Triple(255, 0, 0), Triple(0, 255, 0), Triple(0, 120, 255), Triple(255, 220, 0))
+        ),
+        BuiltInEffect(
+            2, "Magiczne przód (Magic Forward)", "Podstawowe", 2, 0x02,
+            0x8B.toByte(), 0x07,
+            listOf(Triple(255, 0, 80), Triple(0, 255, 120), Triple(0, 140, 255), Triple(255, 180, 0))
+        ),
+        BuiltInEffect(
+            3, "Magiczne tył (Magic Reverse)", "Podstawowe", 3, 0x03,
+            0x8C.toByte(), 0x08,
+            listOf(Triple(180, 0, 255), Triple(0, 140, 255), Triple(0, 255, 120), Triple(255, 40, 0))
+        ),
+        BuiltInEffect(
+            4, "Energia 7 kolorów (7-Color Energy)", "Podstawowe", 4, 0x05,
+            0x95.toByte(), 0x0F,
+            listOf(
+                Triple(255, 0, 0), Triple(255, 140, 0), Triple(255, 240, 0),
+                Triple(0, 255, 50), Triple(0, 220, 255), Triple(30, 80, 255), Triple(200, 0, 255)
+            )
+        ),
+        BuiltInEffect(
+            5, "Tęcza płynna (Rainbow Flow)", "Symphony", 5, 0x02,
+            0x8B.toByte(), 0x07,
+            listOf(Triple(255, 0, 0), Triple(0, 255, 0), Triple(0, 0, 255))
+        ),
+        BuiltInEffect(
+            6, "Kometa tęczowa (Rainbow Comet)", "Symphony", 8, 0x04,
+            0x96.toByte(), 0x10,
+            listOf(Triple(0, 240, 255), Triple(160, 40, 255), Triple(255, 255, 255))
+        ),
+        BuiltInEffect(
+            7, "Oddech (Breathing Pulse)", "Spokojne", 12, 0x01,
+            0x8A.toByte(), 0x04,
+            listOf(Triple(20, 180, 255), Triple(0, 40, 120))
+        ),
+        BuiltInEffect(
+            8, "Cyberpunk Neon", "Dynamiczne", 16, 0x02,
+            0x93.toByte(), 0x0B,
+            listOf(Triple(255, 0, 180), Triple(0, 240, 255), Triple(120, 0, 255))
+        ),
+        BuiltInEffect(
+            9, "Ciepły ogień (Warm Fire)", "Nastrojowe", 20, 0x06,
+            0x88.toByte(), 0x02,
+            listOf(Triple(255, 60, 0), Triple(255, 130, 0), Triple(180, 20, 0))
+        ),
+        BuiltInEffect(
+            10, "Fala oceanu (Ocean Wave)", "Spokojne", 24, 0x02,
+            0x94.toByte(), 0x0C,
+            listOf(Triple(0, 80, 255), Triple(0, 230, 200), Triple(0, 30, 140))
+        ),
+        BuiltInEffect(
+            11, "Zorza polarna (Aurora)", "Symphony", 28, 0x02,
+            0x8F.toByte(), 0x09,
+            listOf(Triple(0, 255, 110), Triple(130, 40, 255), Triple(0, 180, 255))
+        ),
+        BuiltInEffect(
+            12, "Świąteczny Choinkowy (Christmas)", "Świąteczne", 32, 0x05,
+            0x8D.toByte(), 0x05,
+            listOf(Triple(255, 0, 0), Triple(0, 255, 0), Triple(255, 190, 0))
+        )
     )
 
     private fun checksum(bytes: ByteArray): Byte {
@@ -88,7 +140,7 @@ object SurplifeBleProtocol {
     }
 
     // =========================================================================
-    // MELK-OA10 / ELK-BLEDOM 9-Byte Packet Builders (0x7E ... 0xEF)
+    // MELK-OA10 / ELK-BLEDOM / LotusLantern 9-Byte Packet Builders (0x7E ... 0xEF)
     // =========================================================================
 
     fun buildMelkPowerPacket(turnOn: Boolean): ByteArray {
@@ -154,26 +206,43 @@ object SurplifeBleProtocol {
         )
     }
 
+    /**
+     * Autonomous Hardware Effects for MELK-OA10 (supports all 3 MELK / ELK-BLEDOM firmware variants):
+     *  1) Standard ELK-BLEDOM Built-in Effect:  7E 05 03 <0x80..0x96> 03 FF FF 00 EF
+     *  2) MELK-OA10 / LotusLantern V4 Index:   7E 05 03 <0x01..0x1F> 06 FF FF 00 EF
+     *  3) Speed & Brightness commands:          7E 04 02 <0..100> FF FF FF 00 EF
+     */
     fun buildMelkHardwareEffectPackets(effectId: Int, speedPercent: Int, brightnessPercent: Int): List<ByteArray> {
-        val melkModeByte = when (effectId) {
-            1 -> 0x87.toByte() // 7-Color Auto Jump / Loop
-            2 -> 0x8B.toByte() // 7-Color Crossfade Forward
-            3 -> 0x8C.toByte() // RGBW Crossfade Reverse
-            4 -> 0x95.toByte() // 7-Color Energy Flash/Strobe
-            else -> (0x85 + effectId.coerceIn(1, 16)).toByte()
-        }
-        val speedVal = speedPercent.coerceIn(0, 100).toByte()
-        val modePkt = byteArrayOf(
+        val effect = BUILT_IN_EFFECTS.find { it.id == effectId } ?: BUILT_IN_EFFECTS.first()
+        val speedVal = speedPercent.coerceIn(1, 100).toByte()
+
+        // Variant 1: Classic ELK-BLEDOM 0x80..0x96 mode with sub-type 0x03
+        val modeClassic = byteArrayOf(
             0x7E,
             0x05,
             0x03,
-            melkModeByte,
+            effect.melkLegacyMode,
             0x03,
             0xFF.toByte(),
             0xFF.toByte(),
             0x00,
             0xEF.toByte()
         )
+
+        // Variant 2: Newer MELK-OA10 / BLEDOM-V4 mode index (0x01..0x1F) with sub-type 0x06
+        val modeMelkV4 = byteArrayOf(
+            0x7E,
+            0x05,
+            0x03,
+            effect.melkV4Index,
+            0x06,
+            0xFF.toByte(),
+            0xFF.toByte(),
+            0x00,
+            0xEF.toByte()
+        )
+
+        // Variant 3: Speed command (0x04 0x02)
         val speedPkt = byteArrayOf(
             0x7E,
             0x04,
@@ -185,7 +254,14 @@ object SurplifeBleProtocol {
             0x00,
             0xEF.toByte()
         )
-        return listOf(modePkt, speedPkt, buildMelkBrightnessPacket(brightnessPercent))
+
+        return listOf(
+            buildMelkPowerPacket(true),
+            modeClassic,
+            modeMelkV4,
+            speedPkt,
+            buildMelkBrightnessPacket(brightnessPercent)
+        )
     }
 
     // =========================================================================
@@ -380,6 +456,7 @@ object SurplifeBleProtocol {
         effectId: Int,
         speedPercent: Int,
         brightnessPercent: Int,
+        colorOrder: ColorOrder,
         sequence: Int,
         mode: PacketMode,
         family: DeviceFamily
@@ -388,45 +465,94 @@ object SurplifeBleProtocol {
             return buildMelkHardwareEffectPackets(effectId, speedPercent, brightnessPercent)
         }
 
-        // Surplife "Podstawowe" hardware SPI symphony mode mapping:
-        // 1 = Auto Loop (0x00 / 0x01), 2 = Magic Forward (0x02), 3 = Magic Reverse (0x03), 4 = 7-Color Energy (0x04)
-        val hwMode = effectId.coerceIn(1, 255).toByte()
-        val modeByte = (0x24 + effectId.coerceIn(1, 30)).toByte()
-        val speedInv = (32 - ((speedPercent.coerceIn(1, 100) * 31) / 100)).coerceIn(1, 31).toByte()
+        val effect = BUILT_IN_EFFECTS.find { it.id == effectId } ?: BUILT_IN_EFFECTS.first()
         val speedPct = speedPercent.coerceIn(1, 100).toByte()
         val brightPct = brightnessPercent.coerceIn(1, 100).toByte()
+        val speedInv = (32 - ((speedPercent.coerceIn(1, 100) * 31) / 100)).coerceIn(1, 31).toByte()
 
-        val payload38 = byteArrayOf(
-            0x38,
-            modeByte,
+        val payload42 = byteArrayOf(
+            0x42,
+            effect.symphonyModeId.coerceIn(1, 100).toByte(),
+            speedPct,
+            brightPct,
+            0x0F
+        )
+
+        val colorBytes = mutableListOf<Byte>()
+        for ((r, g, b) in effect.palette) {
+            val (c1, c2, c3) = when (colorOrder) {
+                ColorOrder.RGB -> Triple(r, g, b)
+                ColorOrder.RBG -> Triple(r, b, g)
+                ColorOrder.GRB -> Triple(g, r, b)
+                ColorOrder.GBR -> Triple(g, b, r)
+                ColorOrder.BRG -> Triple(b, r, g)
+                ColorOrder.BGR -> Triple(b, g, r)
+            }
+            colorBytes.add(c1.toByte())
+            colorBytes.add(c2.toByte())
+            colorBytes.add(c3.toByte())
+        }
+        val payload59 = byteArrayOf(
+            0x59,
+            effect.customStyle.toByte(),
+            speedPct,
+            brightPct,
+            effect.palette.size.toByte()
+        ) + colorBytes.toByteArray() + byteArrayOf(0x0F)
+
+        val payload61 = byteArrayOf(
+            0x61,
+            (0x24 + effect.symphonyModeId.coerceIn(1, 30)).toByte(),
             speedInv,
-            brightPct
-        )
-
-        val payload41 = byteArrayOf(
-            0x41,
-            hwMode,
-            speedPct,
-            brightPct,
-            0x03,
-            0xFF.toByte(), 0x00, 0x00,
-            0x00, 0xFF.toByte(), 0x00,
-            0x00, 0x00, 0xFF.toByte(),
-            0x0F
-        )
-
-        val payload5A = byteArrayOf(
-            0x5A,
-            0x00,
-            hwMode,
-            speedPct,
             brightPct,
             0x0F
         )
 
-        return formatForMode(payload38, sequence, mode) +
-            formatForMode(payload41, sequence + 1, mode) +
-            formatForMode(payload5A, sequence + 2, mode)
+        return formatForMode(payload42, sequence, mode) +
+            formatForMode(payload59, sequence + 1, mode) +
+            formatForMode(payload61, sequence + 2, mode)
+    }
+
+    fun buildZoneColorsPackets(
+        zoneColors: List<Triple<Int, Int, Int>>,
+        ledsPerZone: Int,
+        brightnessPercent: Int,
+        colorOrder: ColorOrder,
+        sequence: Int,
+        mode: PacketMode
+    ): List<ByteArray> {
+        val scale = (brightnessPercent.coerceIn(1, 100)) / 100f
+        val totalPixels = (zoneColors.size * ledsPerZone).coerceIn(1, 600)
+        val pixelRgbBytes = ByteArray(totalPixels * 3)
+
+        var idx = 0
+        for ((r, g, b) in zoneColors) {
+            val sr = (r.coerceIn(0, 255) * scale).toInt()
+            val sg = (g.coerceIn(0, 255) * scale).toInt()
+            val sb = (b.coerceIn(0, 255) * scale).toInt()
+            val (c1, c2, c3) = when (colorOrder) {
+                ColorOrder.RGB -> Triple(sr, sg, sb)
+                ColorOrder.RBG -> Triple(sr, sb, sg)
+                ColorOrder.GRB -> Triple(sg, sr, sb)
+                ColorOrder.GBR -> Triple(sg, sb, sr)
+                ColorOrder.BRG -> Triple(sb, sr, sg)
+                ColorOrder.BGR -> Triple(sb, sg, sr)
+            }
+            repeat(ledsPerZone) {
+                if (idx + 2 < pixelRgbBytes.size) {
+                    pixelRgbBytes[idx] = c1.toByte()
+                    pixelRgbBytes[idx + 1] = c2.toByte()
+                    pixelRgbBytes[idx + 2] = c3.toByte()
+                    idx += 3
+                }
+            }
+        }
+
+        val countHi = ((totalPixels shr 8) and 0xFF).toByte()
+        val countLo = (totalPixels and 0xFF).toByte()
+        val payloadDirect = byteArrayOf(0x59, 0x00, countHi, countLo) + pixelRgbBytes
+
+        return formatForMode(payloadDirect, sequence, mode)
     }
 
     fun buildSpiConfigPackets(

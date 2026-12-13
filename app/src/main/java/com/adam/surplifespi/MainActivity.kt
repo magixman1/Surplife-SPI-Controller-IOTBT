@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -95,7 +96,7 @@ val COLOR_PRESETS = listOf(
     ColorPreset("Emerald", 20, 235, 95),
     ColorPreset("Cyber Purple", 175, 45, 255),
     ColorPreset("Cyan Ice", 0, 240, 255),
-    ColorPreset("Sunset Gold", 255, 110, 0)
+    ColorPreset("Off (Black)", 0, 0, 0)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -139,7 +140,9 @@ fun SurplifeControllerScreen() {
 
     var selectedEffectId by remember { mutableIntStateOf(1) }
     var effectSpeed by remember { mutableFloatStateOf(32f) }
-    var effectEngineMode by remember { mutableStateOf(SurplifeBleProtocol.EffectEngineMode.HYBRID) }
+    var effectEngineMode by remember {
+        mutableStateOf(SurplifeBleProtocol.EffectEngineMode.HARDWARE_AUTONOMOUS)
+    }
 
     var pixelCount by remember { mutableIntStateOf(initialConfig.pixelCount) }
     var colorOrder by remember { mutableStateOf(initialConfig.colorOrder) }
@@ -147,6 +150,12 @@ fun SurplifeControllerScreen() {
     var packetMode by remember { mutableStateOf(initialConfig.packetMode) }
     var savedAddress by remember { mutableStateOf(initialConfig.savedAddress) }
     var savedName by remember { mutableStateOf(initialConfig.savedName) }
+
+    val zoneColors = remember {
+        mutableStateListOf<Triple<Int, Int, Int>>().apply {
+            repeat(30) { add(Triple(56, 189, 248)) }
+        }
+    }
 
     val enableBtLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -254,31 +263,37 @@ fun SurplifeControllerScreen() {
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Default.Bluetooth, contentDescription = "Device") },
-                    label = { Text("Device", fontSize = 11.sp) }
+                    label = { Text("Device", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Default.Palette, contentDescription = "Color") },
-                    label = { Text("Color", fontSize = 11.sp) }
+                    label = { Text("Kolor", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "FX") },
-                    label = { Text("SPI FX", fontSize = 11.sp) }
+                    icon = { Icon(Icons.Default.ViewColumn, contentDescription = "Strefy") },
+                    label = { Text("Strefy 10", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Http, contentDescription = "Webhook") },
-                    label = { Text("Webhook", fontSize = 11.sp) }
+                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "FX") },
+                    label = { Text("Efekty", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 4,
                     onClick = { selectedTab = 4 },
+                    icon = { Icon(Icons.Default.Http, contentDescription = "Webhook") },
+                    label = { Text("Webhook", fontSize = 10.sp) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 5,
+                    onClick = { selectedTab = 5 },
                     icon = { Icon(Icons.Default.Tune, contentDescription = "Setup") },
-                    label = { Text("Setup", fontSize = 11.sp) }
+                    label = { Text("Setup", fontSize = 10.sp) }
                 )
             }
         }
@@ -361,7 +376,34 @@ fun SurplifeControllerScreen() {
                     }
                 )
 
-                2 -> SpiEffectsTab(
+                2 -> TenLedZonesTab(
+                    pixelCount = pixelCount,
+                    zoneColors = zoneColors,
+                    brightness = brightness,
+                    onUpdateZoneColor = { zoneIdx, rgb ->
+                        zoneColors[zoneIdx] = rgb
+                        val count = (pixelCount / 10).coerceIn(1, 30)
+                        bleManager.applyZoneColors(
+                            zoneColors = zoneColors.take(count),
+                            ledsPerZone = 10,
+                            brightnessPercent = brightness.toInt(),
+                            colorOrder = colorOrder,
+                            mode = packetMode
+                        )
+                    },
+                    onApplyAllZones = {
+                        val count = (pixelCount / 10).coerceIn(1, 30)
+                        bleManager.applyZoneColors(
+                            zoneColors = zoneColors.take(count),
+                            ledsPerZone = 10,
+                            brightnessPercent = brightness.toInt(),
+                            colorOrder = colorOrder,
+                            mode = packetMode
+                        )
+                    }
+                )
+
+                3 -> SpiEffectsTab(
                     selectedEffectId = selectedEffectId,
                     speed = effectSpeed,
                     brightness = brightness,
@@ -395,15 +437,25 @@ fun SurplifeControllerScreen() {
                     },
                     onSpeedChange = { newSpeed ->
                         effectSpeed = newSpeed
-                        bleManager.updateEffectParams(newSpeed.toInt(), brightness.toInt())
+                        bleManager.updateEffectParams(
+                            newSpeed.toInt(),
+                            brightness.toInt(),
+                            packetMode,
+                            effectEngineMode
+                        )
                     },
                     onBrightnessChange = { newBright ->
                         brightness = newBright
-                        bleManager.updateEffectParams(effectSpeed.toInt(), newBright.toInt())
+                        bleManager.updateEffectParams(
+                            effectSpeed.toInt(),
+                            newBright.toInt(),
+                            packetMode,
+                            effectEngineMode
+                        )
                     }
                 )
 
-                3 -> SmartThingsWebhookTab(
+                4 -> SmartThingsWebhookTab(
                     isServerRunning = isServerRunning,
                     localIp = webhookServer.getLocalIpAddress(),
                     port = serverPort,
@@ -420,12 +472,12 @@ fun SurplifeControllerScreen() {
                     }
                 )
 
-                4 -> SpiHardwareSetupTab(
+                5 -> SpiHardwareSetupTab(
                     pixelCount = pixelCount,
                     colorOrder = colorOrder,
                     icType = icType,
                     packetMode = packetMode,
-                    onPixelCountChange = { pixelCount = it.coerceIn(1, 2048) },
+                    onPixelCountChange = { pixelCount = it.coerceIn(10, 300) },
                     onColorOrderChange = { colorOrder = it },
                     onIcTypeChange = { icType = it },
                     onPacketModeChange = { packetMode = it },
@@ -450,6 +502,159 @@ fun SurplifeControllerScreen() {
 }
 
 @Composable
+fun TenLedZonesTab(
+    pixelCount: Int,
+    zoneColors: List<Triple<Int, Int, Int>>,
+    brightness: Float,
+    onUpdateZoneColor: (Int, Triple<Int, Int, Int>) -> Unit,
+    onApplyAllZones: () -> Unit
+) {
+    val activeZoneCount = (pixelCount / 10).coerceIn(1, 30)
+    var selectedZoneIndex by remember { mutableIntStateOf(0) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "Sterowanie Strefami co 10 LED-ów (IOTBT625)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        "Aktywnych stref: $activeZoneCount (łącznie ${activeZoneCount * 10} LED z zakładki Setup)",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                    ) {
+                        for (i in 0 until activeZoneCount) {
+                            val (zr, zg, zb) = zoneColors[i]
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(Color(zr, zg, zb))
+                                    .clickable { selectedZoneIndex = i }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Wybrana: Strefa #${selectedZoneIndex + 1} (LED ${selectedZoneIndex * 10 + 1}–${(selectedZoneIndex + 1) * 10})",
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF38BDF8),
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(COLOR_PRESETS) { preset ->
+                            val swatch = Color(preset.r, preset.g, preset.b)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.clickable {
+                                    onUpdateZoneColor(
+                                        selectedZoneIndex,
+                                        Triple(preset.r, preset.g, preset.b)
+                                    )
+                                }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                )
+                                Text(preset.name, fontSize = 10.sp, color = Color(0xFFCBD5E1))
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onApplyAllZones,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Send, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Wyślij wszystkie strefy na taśmę")
+                    }
+                }
+            }
+        }
+
+        items(activeZoneCount) { idx ->
+            val (zr, zg, zb) = zoneColors[idx]
+            val isSelected = idx == selectedZoneIndex
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) Color(0xFF17253B) else MaterialTheme.colorScheme.surface
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { selectedZoneIndex = idx }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(zr, zg, zb))
+                                .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                "Strefa #${idx + 1}",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                "Diody LED ${idx * 10 + 1} – ${(idx + 1) * 10} • RGB($zr, $zg, $zb)",
+                                fontSize = 11.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                    }
+                    TextButton(onClick = {
+                        selectedZoneIndex = idx
+                        onUpdateZoneColor(idx, Triple(0, 0, 0))
+                    }) {
+                        Text("Wyłącz", fontSize = 11.sp, color = Color(0xFFF87171))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun SmartThingsWebhookTab(
     isServerRunning: Boolean,
     localIp: String,
@@ -465,19 +670,19 @@ fun SmartThingsWebhookTab(
     val endpoints = listOf(
         "Power ON" to "$baseUrl/on",
         "Power OFF" to "$baseUrl/off",
-        "Toggle Power" to "$baseUrl/toggle",
-        "Automatyczne odtwarzanie" to "$baseUrl/effect?id=1&speed=32",
-        "Magiczne przód" to "$baseUrl/effect?id=2&speed=32",
-        "Magiczne tył" to "$baseUrl/effect?id=3&speed=32",
-        "Energia 7 kolorów" to "$baseUrl/effect?id=4&speed=32",
-        "Warm White 100%" to "$baseUrl/color?r=255&g=175&b=80&brightness=100",
+        "Automatyczne odtwarzanie (Bez BT)" to "$baseUrl/effect?id=1&speed=32",
+        "Magiczne przód (Bez BT)" to "$baseUrl/effect?id=2&speed=32",
+        "Magiczne tył (Bez BT)" to "$baseUrl/effect?id=3&speed=32",
+        "Energia 7 kolorów (Bez BT)" to "$baseUrl/effect?id=4&speed=32",
+        "Strefa #1 Czerwona (LED 1-10)" to "$baseUrl/zone?id=1&r=255&g=0&b=0",
+        "Strefa #2 Zielona (LED 11-20)" to "$baseUrl/zone?id=2&r=0&g=255&b=0",
         "SmartThings JSON" to "$baseUrl/smartthings"
     )
 
     fun copyUrl(label: String, url: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, url))
-        Toast.makeText(context, "Copied: $url", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Skopiowano: $url", Toast.LENGTH_SHORT).show()
     }
 
     LazyColumn(
@@ -515,8 +720,8 @@ fun SmartThingsWebhookTab(
                             )
                             Text(
                                 if (savedControllerAddress.isNotBlank())
-                                    "Target: $savedControllerName ($savedControllerAddress)"
-                                else "Connect to IOTBT625 or MELK-OA10 once to save",
+                                    "Cel: $savedControllerName ($savedControllerAddress)"
+                                else "Połącz się z IOTBT625 lub MELK-OA10 raz, aby zapisać",
                                 fontSize = 12.sp,
                                 color = Color(0xFF94A3B8)
                             )
@@ -532,7 +737,7 @@ fun SmartThingsWebhookTab(
 
         item {
             Text(
-                "Tap any Endpoint to Copy for SmartThings Web Requestor",
+                "Dotknij adresu, aby skopiować do SmartThings Web Requestor",
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp
             )
@@ -579,7 +784,7 @@ fun SmartThingsWebhookTab(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        "Incoming Webhook Request Log",
+                        "Log przychodzących zapytań SmartThings",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         color = Color(0xFF38BDF8)
@@ -587,7 +792,7 @@ fun SmartThingsWebhookTab(
                     Spacer(Modifier.height(6.dp))
                     if (webhookLogs.isEmpty()) {
                         Text(
-                            "Waiting for HTTP requests from SmartThings / browser...",
+                            "Oczekiwanie na zapytania HTTP ze SmartThings...",
                             fontSize = 11.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -627,9 +832,9 @@ fun DeviceConnectionTab(
     onSaveFavorite: () -> Unit
 ) {
     val defaultHex = if (activeDeviceFamily == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM) {
-        "7E 04 04 01 00 01 FF 00 EF"
+        "7E 05 03 87 03 FF FF 00 EF"
     } else {
-        "00 01 80 00 00 04 05 0B 71 23 0F A3"
+        "00 01 80 00 00 05 06 0B 42 01 20 64 0F D6"
     }
     var customHexInput by remember(activeDeviceFamily) { mutableStateOf(defaultHex) }
 
@@ -654,7 +859,7 @@ fun DeviceConnectionTab(
                         ) {
                             Column {
                                 Text(
-                                    "ACTIVE: ${activeDeviceFamily.label.uppercase()}",
+                                    "AKTYWNY: ${activeDeviceFamily.label.uppercase()}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF4ADE80)
@@ -684,7 +889,7 @@ fun DeviceConnectionTab(
                         ) {
                             Icon(Icons.Default.BookmarkAdded, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Save Controller for Webhook Auto-Connect")
+                            Text("Zapisz kontroler do auto-połączenia")
                         }
                     }
                 }
@@ -698,7 +903,7 @@ fun DeviceConnectionTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            "BLE Protocol & Packet Monitor",
+                            "Monitor protokołu BLE",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = Color(0xFF38BDF8)
@@ -741,7 +946,7 @@ fun DeviceConnectionTab(
                         OutlinedTextField(
                             value = customHexInput,
                             onValueChange = { customHexInput = it },
-                            label = { Text("Raw HEX Frame", fontSize = 11.sp) },
+                            label = { Text("Własna ramka HEX", fontSize = 11.sp) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
@@ -752,7 +957,7 @@ fun DeviceConnectionTab(
                         ) {
                             Icon(Icons.Default.Send, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Send Custom HEX Frame")
+                            Text("Wyślij ramkę HEX")
                         }
                     }
                 }
@@ -775,7 +980,7 @@ fun DeviceConnectionTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "SAVED CONTROLLER",
+                                "ZAPISANY KONTROLER",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF38BDF8)
@@ -784,7 +989,7 @@ fun DeviceConnectionTab(
                             Text(savedAddress, fontSize = 12.sp, color = Color(0xFF94A3B8))
                         }
                         Button(onClick = { onConnectDevice(savedAddress, savedName) }) {
-                            Text("Quick Connect")
+                            Text("Połącz")
                         }
                     }
                 }
@@ -807,15 +1012,15 @@ fun DeviceConnectionTab(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (connectionStatus == ConnectionStatus.SCANNING) "Stop Scan"
-                    else "Scan for IOTBT625 & MELK-OA10"
+                    if (connectionStatus == ConnectionStatus.SCANNING) "Zatrzymaj skanowanie"
+                    else "Skanuj IOTBT625 i MELK-OA10"
                 )
             }
         }
 
         item {
             Text(
-                "Nearby Bluetooth Controllers (${scannedDevices.size})",
+                "Wykryte urządzenia Bluetooth (${scannedDevices.size})",
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
                 color = Color(0xFF94A3B8)
@@ -923,10 +1128,10 @@ fun SolidColorTab(
         }
 
         item {
-            Text("Quick Presets", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text("Szybkie kolory", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(COLOR_PRESETS) { preset ->
+                items(COLOR_PRESETS.filter { it.r > 0 || it.g > 0 || it.b > 0 }) { preset ->
                     val swatch = Color(preset.r, preset.g, preset.b)
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -954,7 +1159,7 @@ fun SolidColorTab(
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Master Brightness: ${brightness.toInt()}%", fontWeight = FontWeight.Bold)
+                    Text("Jasność główna: ${brightness.toInt()}%", fontWeight = FontWeight.Bold)
                     Slider(
                         value = brightness,
                         onValueChange = onBrightnessChange,
@@ -962,7 +1167,7 @@ fun SolidColorTab(
                     )
 
                     Spacer(Modifier.height(8.dp))
-                    Text("Red: ${red.toInt()}", color = Color(0xFFF87171), fontWeight = FontWeight.SemiBold)
+                    Text("Czerwony (R): ${red.toInt()}", color = Color(0xFFF87171), fontWeight = FontWeight.SemiBold)
                     Slider(
                         value = red,
                         onValueChange = { onColorChange(it, green, blue) },
@@ -970,7 +1175,7 @@ fun SolidColorTab(
                         colors = SliderDefaults.colors(thumbColor = Color.Red, activeTrackColor = Color.Red)
                     )
 
-                    Text("Green: ${green.toInt()}", color = Color(0xFF4ADE80), fontWeight = FontWeight.SemiBold)
+                    Text("Zielony (G): ${green.toInt()}", color = Color(0xFF4ADE80), fontWeight = FontWeight.SemiBold)
                     Slider(
                         value = green,
                         onValueChange = { onColorChange(red, it, blue) },
@@ -978,7 +1183,7 @@ fun SolidColorTab(
                         colors = SliderDefaults.colors(thumbColor = Color.Green, activeTrackColor = Color.Green)
                     )
 
-                    Text("Blue: ${blue.toInt()}", color = Color(0xFF38BDF8), fontWeight = FontWeight.SemiBold)
+                    Text("Niebieski (B): ${blue.toInt()}", color = Color(0xFF38BDF8), fontWeight = FontWeight.SemiBold)
                     Slider(
                         value = blue,
                         onValueChange = { onColorChange(red, green, it) },
@@ -1023,12 +1228,12 @@ fun SpiEffectsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Effect Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Tryb pracy efektów", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         if (isEffectPlaying) {
                             FilledTonalButton(onClick = onStopEffect) {
                                 Icon(Icons.Default.Stop, contentDescription = "Stop")
                                 Spacer(Modifier.width(4.dp))
-                                Text("Stop Animation")
+                                Text("Zatrzymaj")
                             }
                         }
                     }
@@ -1045,10 +1250,10 @@ fun SpiEffectsTab(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Text("Animation Speed: ${speed.toInt()}%", fontWeight = FontWeight.SemiBold)
+                    Text("Prędkość animacji: ${speed.toInt()}%", fontWeight = FontWeight.SemiBold)
                     Slider(value = speed, onValueChange = onSpeedChange, valueRange = 1f..100f)
 
-                    Text("Effect Brightness: ${brightness.toInt()}%", fontWeight = FontWeight.SemiBold)
+                    Text("Jasność efektu: ${brightness.toInt()}%", fontWeight = FontWeight.SemiBold)
                     Slider(value = brightness, onValueChange = onBrightnessChange, valueRange = 1f..100f)
                 }
             }
@@ -1056,14 +1261,14 @@ fun SpiEffectsTab(
 
         item {
             Text(
-                "Podstawowe (Surplife Christmas Tree) & SPI Effects",
+                "Autonomiczne Efekty Sprzętowe (Działają bez Bluetooth)",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
         }
 
         items(SurplifeBleProtocol.BUILT_IN_EFFECTS) { effect ->
-            val isSelected = effect.id == selectedEffectId && isEffectPlaying
+            val isSelected = effect.id == selectedEffectId
             val isPodstawowe = effect.category == "Podstawowe"
             Card(
                 colors = CardDefaults.cardColors(
@@ -1086,12 +1291,10 @@ fun SpiEffectsTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(effect.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
+                        Text(effect.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Mode #${effect.id} • ${effect.category}",
+                            "Tryb #${effect.id} • ${effect.category}",
                             fontSize = 12.sp,
                             color = if (isPodstawowe) Color(0xFF38BDF8) else Color(0xFFCBD5E1)
                         )
@@ -1136,12 +1339,12 @@ fun SpiHardwareSetupTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        "LED Strip & Color Order Setup",
+                        "Konfiguracja taśmy LED i stref",
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp
                     )
                     Text(
-                        "Applies to both IOTBT625 (SPI) and MELK-OA10 (RGB channel order).",
+                        "Dotyczy IOTBT625 (SPI + Strefy co 10 LED) oraz MELK-OA10.",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8)
                     )
@@ -1149,7 +1352,7 @@ fun SpiHardwareSetupTab(
                     Spacer(Modifier.height(16.dp))
 
                     Text(
-                        "RGB Signal Channel Order",
+                        "Kolejność kanałów RGB",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp
                     )
@@ -1166,14 +1369,17 @@ fun SpiHardwareSetupTab(
 
                     Spacer(Modifier.height(16.dp))
 
-                    Text("IOTBT625 Pixel Quantity: $pixelCount LEDs", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Liczba diod LED (IOTBT625): $pixelCount px (${pixelCount / 10} stref)",
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Slider(
                         value = pixelCount.toFloat(),
-                        onValueChange = { onPixelCountChange(it.toInt()) },
-                        valueRange = 1f..2048f
+                        onValueChange = { onPixelCountChange((it.toInt() / 10) * 10) },
+                        valueRange = 10f..300f
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(30, 60, 150, 300, 600).forEach { presetCount ->
+                        listOf(30, 60, 100, 150, 300).forEach { presetCount ->
                             FilterChip(
                                 selected = pixelCount == presetCount,
                                 onClick = { onPixelCountChange(presetCount) },
@@ -1184,7 +1390,7 @@ fun SpiHardwareSetupTab(
 
                     Spacer(Modifier.height(16.dp))
 
-                    Text("IOTBT625 Addressable IC", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Układ scalony taśmy (IC)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(icTypes) { ic ->
@@ -1198,7 +1404,7 @@ fun SpiHardwareSetupTab(
 
                     Spacer(Modifier.height(16.dp))
 
-                    Text("IOTBT625 BLE Framing", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Ramkowanie BLE IOTBT625", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(packetModes) { mode ->
@@ -1219,7 +1425,7 @@ fun SpiHardwareSetupTab(
                     ) {
                         Icon(Icons.Default.Send, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Save & Apply Hardware Setup")
+                        Text("Zapisz konfigurację w kontrolerze")
                     }
                 }
             }

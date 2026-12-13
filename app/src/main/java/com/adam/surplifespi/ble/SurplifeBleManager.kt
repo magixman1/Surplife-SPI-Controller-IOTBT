@@ -103,6 +103,7 @@ class SurplifeBleManager private constructor(context: Context) {
 
     private var bluetoothGatt: BluetoothGatt? = null
     private var ledWriteCharacteristic: BluetoothGattCharacteristic? = null
+    private var negotiatedMtu = 23
     private var sequenceCounter = 1
     private val handler = Handler(Looper.getMainLooper())
 
@@ -242,6 +243,7 @@ class SurplifeBleManager private constructor(context: Context) {
         disconnect(silent = true)
         _probeLog.value = emptyList()
         _lastRxHex.value = "None"
+        negotiatedMtu = 23
         _connectionStatus.value = ConnectionStatus.CONNECTING
         val resolvedName = displayName ?: device.name ?: "LED Controller"
         _connectedDeviceName.value = resolvedName
@@ -288,7 +290,7 @@ class SurplifeBleManager private constructor(context: Context) {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 appendLog("BLE Connected (status=$status)")
-                _statusMessage.value = "Discovering GATT services..."
+                _statusMessage.value = "Requesting MTU & discovering services..."
                 gatt.requestMtu(247)
                 handler.postDelayed({ gatt.discoverServices() }, 400L)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -302,31 +304,48 @@ class SurplifeBleManager private constructor(context: Context) {
             }
         }
 
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
+                negotiatedMtu = mtu
+                appendLog("MTU negotiated: $mtu bytes")
+            }
+        }
+
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 _statusMessage.value = "Service discovery failed ($status)"
                 return
             }
 
-            val melkSvc = gatt.getService(SurplifeBleProtocol.MELK_SERVICE_UUID)
-            val melkWrite = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_WRITE_UUID)
-            val melkNotify = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_NOTIFY_UUID)
-
             val zenggeSvc = gatt.getService(SurplifeBleProtocol.ZENGGE_SERVICE_UUID)
             val zenggeWrite = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_WRITE_UUID)
             val zenggeNotify = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_NOTIFY_UUID)
 
+            val melkSvc = gatt.getService(SurplifeBleProtocol.MELK_SERVICE_UUID)
+            val melkWrite = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_WRITE_UUID)
+            val melkNotify = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_NOTIFY_UUID)
+
+            val lowerName = (_connectedDeviceName.value ?: "").lowercase()
+            val isExplicitMelk = lowerName.contains("melk") || lowerName.contains("elk") || lowerName.contains("bledom")
+            val isExplicitSurplife = lowerName.contains("iotbt") || lowerName.contains("surplife") || lowerName.contains("lednet")
+
             val notifyChar: BluetoothGattCharacteristic?
-            if (melkWrite != null) {
+
+            if (!isExplicitMelk && zenggeWrite != null) {
+                _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.SURPLIFE_IOTBT
+                ledWriteCharacteristic = zenggeWrite
+                notifyChar = zenggeNotify
+                _gattDebugInfo.value = "Surplife Mode: Svc 0xFFFF -> Write 0xFF01 (Autonomous 0x0B)"
+            } else if (melkWrite != null) {
                 _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM
                 ledWriteCharacteristic = melkWrite
                 notifyChar = melkNotify
                 _gattDebugInfo.value = "MELK-OA10 Mode: Svc 0xFFF0 -> Write 0xFFF3 (0x7E..0xEF)"
-            } else if (zenggeWrite != null) {
+            } else if (isExplicitSurplife && zenggeWrite != null) {
                 _activeDeviceFamily.value = SurplifeBleProtocol.DeviceFamily.SURPLIFE_IOTBT
                 ledWriteCharacteristic = zenggeWrite
                 notifyChar = zenggeNotify
-                _gattDebugInfo.value = "Surplife Mode: Svc 0xFFFF -> Write 0xFF01 (0x0B frame)"
+                _gattDebugInfo.value = "Surplife Mode: Svc 0xFFFF -> Write 0xFF01"
             } else {
                 var fallbackWrite: BluetoothGattCharacteristic? = null
                 var fallbackNotify: BluetoothGattCharacteristic? = null
@@ -418,19 +437,23 @@ class SurplifeBleManager private constructor(context: Context) {
         return current
     }
 
-    private fun enqueuePacket(packet: ByteArray) {
+    private fun enqueuePacket(packet: ByteArray, sendBothWriteTypes: Boolean = false) {
         val char = ledWriteCharacteristic ?: return
         if (bluetoothGatt == null) return
 
         val supportsWnr = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-        val writeType = if (supportsWnr) {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        val supportsWr = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+
+        if (sendBothWriteTypes && supportsWnr && supportsWr) {
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        } else if (supportsWnr) {
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         } else {
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            writeQueue.add(packet to BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         }
 
-        writeQueue.add(packet to writeType)
-        _lastTxHex.value = SurplifeBleProtocol.bytesToHex(packet)
+        _lastTxHex.value = SurplifeBleProtocol.bytesToHex(packet.take(24).toByteArray())
         processNextWrite()
     }
 
@@ -457,12 +480,14 @@ class SurplifeBleManager private constructor(context: Context) {
             isWriting = false
         }
 
+        // MELK-OA10 chips need ~65ms between 9-byte frames so consecutive mode/speed packets aren't overwritten in RX buffer
+        val paceDelay = if (_activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM) 65L else 35L
         handler.postDelayed({
             if (isWriting) {
                 isWriting = false
                 processNextWrite()
             }
-        }, 35L)
+        }, paceDelay)
     }
 
     fun stopAppEffectLoop() {
@@ -478,51 +503,35 @@ class SurplifeBleManager private constructor(context: Context) {
 
         when (effectId) {
             1 -> {
-                // 1. Automatyczne odtwarzanie (Cycles through all patterns automatically every ~45 ticks)
                 val subMode = ((tick / 45) % 4) + 2
                 sendAppAnimationFrame(subMode, tick, maxBrightness)
                 return
             }
             2 -> {
-                // 2. Magiczne przód (Forward smooth rainbow wave with bright surge)
                 val hue = (tick * 5f) % 360f
                 val pulse = 0.65 + 0.35 * sin(tick * 0.25)
                 val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))
-                r = AndroidColor.red(rgb)
-                g = AndroidColor.green(rgb)
-                b = AndroidColor.blue(rgb)
+                r = AndroidColor.red(rgb); g = AndroidColor.green(rgb); b = AndroidColor.blue(rgb)
                 bright = (maxBrightness * pulse).toInt().coerceIn(15, 100)
             }
             3 -> {
-                // 3. Magiczne tył (Reverse rainbow sweep from Violet -> Blue -> Green -> Red)
                 val hue = (360f - ((tick * 5f) % 360f)) % 360f
                 val pulse = 0.65 + 0.35 * sin(tick * 0.25 + 1.5)
                 val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))
-                r = AndroidColor.red(rgb)
-                g = AndroidColor.green(rgb)
-                b = AndroidColor.blue(rgb)
+                r = AndroidColor.red(rgb); g = AndroidColor.green(rgb); b = AndroidColor.blue(rgb)
                 bright = (maxBrightness * pulse).toInt().coerceIn(15, 100)
             }
             4 -> {
-                // 4. Energia 7 kolorów (7-color energetic burst & crisp white sparkle surge)
                 val sevenColors = listOf(
-                    Triple(255, 0, 0),     // Red
-                    Triple(255, 140, 0),   // Orange
-                    Triple(255, 240, 0),   // Yellow
-                    Triple(0, 255, 50),    // Green
-                    Triple(0, 220, 255),   // Cyan
-                    Triple(30, 80, 255),   // Blue
-                    Triple(190, 0, 255)    // Magenta
+                    Triple(255, 0, 0), Triple(255, 140, 0), Triple(255, 240, 0),
+                    Triple(0, 255, 50), Triple(0, 220, 255), Triple(30, 80, 255), Triple(190, 0, 255)
                 )
                 val step = tick % 14
                 if (step % 2 == 1) {
-                    // Energetic white flash between color steps
                     r = 255; g = 255; b = 255
-                    bright = maxBrightness
                 } else {
                     val c = sevenColors[(step / 2) % sevenColors.size]
                     r = c.first; g = c.second; b = c.third
-                    bright = maxBrightness
                 }
             }
             5 -> {
@@ -531,27 +540,21 @@ class SurplifeBleManager private constructor(context: Context) {
                 r = AndroidColor.red(rgb); g = AndroidColor.green(rgb); b = AndroidColor.blue(rgb)
             }
             6 -> {
+                val wave = (sin(tick * 0.2) + 1.0) / 2.0
+                r = (160 * wave).toInt(); g = (240 * (1.0 - wave * 0.4)).toInt(); b = 255
+            }
+            7 -> {
                 val wave = (sin(tick * 0.14) + 1.0) / 2.0
                 r = 20; g = 180; b = 255
                 bright = (10 + wave * (maxBrightness - 10)).toInt()
             }
-            7 -> {
+            8 -> {
                 val wave = (sin(tick * 0.12) + 1.0) / 2.0
                 r = (255 * (1.0 - wave)).toInt(); g = (220 * wave).toInt(); b = 255
             }
-            8 -> {
+            9 -> {
                 r = 255; g = Random.nextInt(55, 125); b = Random.nextInt(0, 12)
                 bright = (maxBrightness * Random.nextInt(65, 100) / 100).coerceIn(10, 100)
-            }
-            9 -> {
-                val phase = tick % 6
-                if (phase == 0 || phase == 2) {
-                    r = 255; g = 0; b = 0
-                } else if (phase == 3 || phase == 5) {
-                    r = 0; g = 30; b = 255
-                } else {
-                    r = 0; g = 0; b = 0; bright = 5
-                }
             }
             10 -> {
                 val wave = (sin(tick * 0.1) + 1.0) / 2.0
@@ -561,33 +564,12 @@ class SurplifeBleManager private constructor(context: Context) {
                 val wave = (sin(tick * 0.09) + 1.0) / 2.0
                 r = (140 * wave).toInt(); g = (255 * (1.0 - wave * 0.7)).toInt(); b = (120 + 135 * wave).toInt()
             }
-            12 -> {
-                val wave = (sin(tick * 0.1) + 1.0) / 2.0
-                r = 255; g = (35 + wave * 130).toInt(); b = (10 * wave).toInt()
-            }
-            13 -> {
-                if (tick % 2 == 0) {
-                    r = 255; g = 255; b = 255
-                } else {
-                    r = 10; g = 10; b = 20; bright = 5
-                }
-            }
-            14 -> {
-                val wave = (sin(tick * 0.12) + 1.0) / 2.0
-                r = 10; g = 255; b = (40 + wave * 80).toInt()
-                bright = (20 + wave * (maxBrightness - 20)).toInt()
-            }
-            15 -> {
-                when ((tick / 4) % 3) {
+            else -> {
+                when ((tick / 5) % 3) {
                     0 -> { r = 255; g = 0; b = 0 }
                     1 -> { r = 0; g = 255; b = 0 }
-                    else -> { r = 0; g = 0; b = 255 }
+                    else -> { r = 255; g = 190; b = 0 }
                 }
-            }
-            else -> {
-                val hue = (tick * 3f) % 360f
-                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 0.55f, 1f))
-                r = AndroidColor.red(rgb); g = AndroidColor.green(rgb); b = AndroidColor.blue(rgb)
             }
         }
 
@@ -621,7 +603,7 @@ class SurplifeBleManager private constructor(context: Context) {
             return
         }
         appendLog("TX [Custom]: ${SurplifeBleProtocol.bytesToHex(bytes)}")
-        enqueuePacket(bytes)
+        enqueuePacket(bytes, sendBothWriteTypes = true)
         _statusMessage.value = "Sent ${bytes.size} bytes"
     }
 
@@ -669,50 +651,115 @@ class SurplifeBleManager private constructor(context: Context) {
         pkts.forEach { enqueuePacket(it) }
     }
 
+    fun applyZoneColors(
+        zoneColors: List<Triple<Int, Int, Int>>,
+        ledsPerZone: Int = 10,
+        brightnessPercent: Int = _currentBrightness.value,
+        colorOrder: SurplifeBleProtocol.ColorOrder = activeColorOrder,
+        mode: SurplifeBleProtocol.PacketMode = SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD
+    ) {
+        stopAppEffectLoop()
+        activeColorOrder = colorOrder
+        _isPowerOnState.value = true
+
+        if (_activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM) {
+            val firstColor = zoneColors.firstOrNull { it.first > 0 || it.second > 0 || it.third > 0 }
+                ?: Triple(255, 255, 255)
+            setSolidColor(firstColor.first, firstColor.second, firstColor.third, brightnessPercent, colorOrder, mode)
+            _statusMessage.value = "MELK-OA10 nie obsługuje stref SPI — ustawiono kolor globalny"
+            return
+        }
+
+        val pkts = SurplifeBleProtocol.buildZoneColorsPackets(
+            zoneColors = zoneColors,
+            ledsPerZone = ledsPerZone,
+            brightnessPercent = brightnessPercent,
+            colorOrder = colorOrder,
+            sequence = nextSeq(),
+            mode = mode
+        )
+        pkts.forEach { enqueuePacket(it) }
+        _statusMessage.value = "Wysłano układ ${zoneColors.size} stref (po $ledsPerZone LED) do IOTBT625"
+    }
+
     fun startSpiEffect(
         effectId: Int,
         speedPercent: Int = activeEffectSpeed,
         brightnessPercent: Int = _currentBrightness.value,
         colorOrder: SurplifeBleProtocol.ColorOrder = activeColorOrder,
         packetMode: SurplifeBleProtocol.PacketMode = SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD,
-        engineMode: SurplifeBleProtocol.EffectEngineMode = SurplifeBleProtocol.EffectEngineMode.HYBRID
+        engineMode: SurplifeBleProtocol.EffectEngineMode = SurplifeBleProtocol.EffectEngineMode.HARDWARE_AUTONOMOUS
     ) {
         _isPowerOnState.value = true
         activeColorOrder = colorOrder
-        activeEffectId = effectId.coerceIn(1, 16)
+        activeEffectId = effectId.coerceIn(1, 12)
         activeEffectSpeed = speedPercent.coerceIn(1, 100)
         activeEffectBrightness = brightnessPercent.coerceIn(1, 100)
 
-        if (engineMode != SurplifeBleProtocol.EffectEngineMode.APP_ENGINE_ONLY) {
+        val isMelk = _activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM
+
+        if (engineMode != SurplifeBleProtocol.EffectEngineMode.APP_STREAM_ONLY) {
             val hwPkts = SurplifeBleProtocol.buildHardwareSpiEffectPackets(
                 effectId = activeEffectId,
                 speedPercent = activeEffectSpeed,
                 brightnessPercent = activeEffectBrightness,
+                colorOrder = colorOrder,
                 sequence = nextSeq(),
                 mode = packetMode,
                 family = _activeDeviceFamily.value
             )
-            hwPkts.forEach { enqueuePacket(it) }
+            // Send with a small 90ms spacing for MELK so modeClassic & modeMelkV4 both register cleanly
+            hwPkts.forEachIndexed { index, pkt ->
+                handler.postDelayed({
+                    enqueuePacket(pkt, sendBothWriteTypes = isMelk)
+                }, index * 90L)
+            }
+            appendLog("TX [Autonomous FX #$activeEffectId]: ${if (isMelk) "MELK 0x7E 0x05 0x03" else "IOTBT 0x42 + 0x59"}")
         }
 
-        if (engineMode != SurplifeBleProtocol.EffectEngineMode.HARDWARE_ONLY) {
+        if (engineMode == SurplifeBleProtocol.EffectEngineMode.HARDWARE_AUTONOMOUS) {
+            stopAppEffectLoop()
+            _statusMessage.value = "Efekt #$activeEffectId zapisany sprzętowo (działa bez BT)"
+        } else {
             if (!_isEffectPlaying.value) {
                 _isEffectPlaying.value = true
                 animTick = 0
                 handler.removeCallbacks(effectTicker)
-                handler.postDelayed(effectTicker, 120L)
+                handler.postDelayed(effectTicker, 140L)
             }
-            _statusMessage.value = "Animating Effect #$activeEffectId (Speed $activeEffectSpeed%)"
-        } else {
-            stopAppEffectLoop()
-            _statusMessage.value = "Sent Hardware FX #$activeEffectId"
+            _statusMessage.value = "Animacja aktywna #$activeEffectId (Prędkość $activeEffectSpeed%)"
         }
     }
 
-    fun updateEffectParams(speedPercent: Int, brightnessPercent: Int) {
+    fun updateEffectParams(
+        speedPercent: Int,
+        brightnessPercent: Int,
+        packetMode: SurplifeBleProtocol.PacketMode = SurplifeBleProtocol.PacketMode.ZENGGE_0B_STD,
+        engineMode: SurplifeBleProtocol.EffectEngineMode = SurplifeBleProtocol.EffectEngineMode.HARDWARE_AUTONOMOUS
+    ) {
         activeEffectSpeed = speedPercent.coerceIn(1, 100)
         activeEffectBrightness = brightnessPercent.coerceIn(1, 100)
         _currentBrightness.value = activeEffectBrightness
+
+        if (engineMode == SurplifeBleProtocol.EffectEngineMode.HARDWARE_AUTONOMOUS &&
+            _connectionStatus.value == ConnectionStatus.CONNECTED
+        ) {
+            val isMelk = _activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM
+            val hwPkts = SurplifeBleProtocol.buildHardwareSpiEffectPackets(
+                effectId = activeEffectId,
+                speedPercent = activeEffectSpeed,
+                brightnessPercent = activeEffectBrightness,
+                colorOrder = activeColorOrder,
+                sequence = nextSeq(),
+                mode = packetMode,
+                family = _activeDeviceFamily.value
+            )
+            hwPkts.forEachIndexed { index, pkt ->
+                handler.postDelayed({
+                    enqueuePacket(pkt, sendBothWriteTypes = isMelk)
+                }, index * 90L)
+            }
+        }
     }
 
     fun applySpiHardwareConfig(
@@ -723,7 +770,7 @@ class SurplifeBleManager private constructor(context: Context) {
     ) {
         activeColorOrder = colorOrder
         if (_activeDeviceFamily.value == SurplifeBleProtocol.DeviceFamily.MELK_BLEDOM) {
-            _statusMessage.value = "Saved color order (${colorOrder.name}) for MELK-OA10"
+            _statusMessage.value = "Zapisano kolejność kolorów (${colorOrder.name}) dla MELK-OA10"
             return
         }
         val pkts = SurplifeBleProtocol.buildSpiConfigPackets(
@@ -734,6 +781,6 @@ class SurplifeBleManager private constructor(context: Context) {
             mode = mode
         )
         pkts.forEach { enqueuePacket(it) }
-        _statusMessage.value = "Sent SPI config ($pixelCount px, ${icType.label}, ${colorOrder.name})"
+        _statusMessage.value = "Wysłano konfigurację SPI ($pixelCount px, ${icType.label}, ${colorOrder.name})"
     }
 }
