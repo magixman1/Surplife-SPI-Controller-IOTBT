@@ -237,8 +237,8 @@ class LocalWebhookServer(
             }
             "/effect" -> {
                 ensureBleConnected()
-                val id = (params["id"] ?: params["mode"] ?: "1").toIntOrNull()?.coerceIn(1, 12) ?: 1
-                val speed = (params["speed"] ?: "65").toIntOrNull()?.coerceIn(1, 100) ?: 65
+                val id = (params["id"] ?: params["mode"] ?: "1").toIntOrNull()?.coerceIn(1, 16) ?: 1
+                val speed = (params["speed"] ?: "32").toIntOrNull()?.coerceIn(1, 100) ?: 32
                 val bright = (params["brightness"] ?: params["level"])?.toIntOrNull()
                     ?: bleManager.currentBrightness.value
                 bleManager.startSpiEffect(id, speed, bright, cfg.colorOrder, cfg.packetMode)
@@ -261,8 +261,8 @@ class LocalWebhookServer(
                         statusJson("off")
                     }
                     params.containsKey("effect") -> {
-                        val id = params["effect"]?.toIntOrNull()?.coerceIn(1, 12) ?: 1
-                        bleManager.startSpiEffect(id, 65, bleManager.currentBrightness.value, cfg.colorOrder, cfg.packetMode)
+                        val id = params["effect"]?.toIntOrNull()?.coerceIn(1, 16) ?: 1
+                        bleManager.startSpiEffect(id, 32, bleManager.currentBrightness.value, cfg.colorOrder, cfg.packetMode)
                         logEvent("SmartThings JSON -> Effect #$id")
                         statusJson("effect_$id")
                     }

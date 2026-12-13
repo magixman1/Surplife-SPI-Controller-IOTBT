@@ -111,7 +111,7 @@ class SurplifeBleManager private constructor(context: Context) {
     private var isWriting = false
 
     private var activeEffectId = 1
-    private var activeEffectSpeed = 65
+    private var activeEffectSpeed = 32
     private var activeEffectBrightness = 100
     private var activeColorOrder = SurplifeBleProtocol.ColorOrder.GRB
     private var animTick = 0
@@ -308,12 +308,10 @@ class SurplifeBleManager private constructor(context: Context) {
                 return
             }
 
-            // 1. Check for MELK-OA10 / ELK-BLEDOM service (0xFFF0 -> Write 0xFFF3, Notify 0xFFF4)
             val melkSvc = gatt.getService(SurplifeBleProtocol.MELK_SERVICE_UUID)
             val melkWrite = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_WRITE_UUID)
             val melkNotify = melkSvc?.getCharacteristic(SurplifeBleProtocol.MELK_NOTIFY_UUID)
 
-            // 2. Check for Surplife / Zengge IOTBT625 service (0xFFFF -> Write 0xFF01, Notify 0xFF02)
             val zenggeSvc = gatt.getService(SurplifeBleProtocol.ZENGGE_SERVICE_UUID)
             val zenggeWrite = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_WRITE_UUID)
             val zenggeNotify = zenggeSvc?.getCharacteristic(SurplifeBleProtocol.ZENGGE_NOTIFY_UUID)
@@ -330,7 +328,6 @@ class SurplifeBleManager private constructor(context: Context) {
                 notifyChar = zenggeNotify
                 _gattDebugInfo.value = "Surplife Mode: Svc 0xFFFF -> Write 0xFF01 (0x0B frame)"
             } else {
-                // Fallback: find any custom writable characteristic
                 var fallbackWrite: BluetoothGattCharacteristic? = null
                 var fallbackNotify: BluetoothGattCharacteristic? = null
                 for (svc in gatt.services) {
@@ -481,24 +478,72 @@ class SurplifeBleManager private constructor(context: Context) {
 
         when (effectId) {
             1 -> {
+                // 1. Automatyczne odtwarzanie (Cycles through all patterns automatically every ~45 ticks)
+                val subMode = ((tick / 45) % 4) + 2
+                sendAppAnimationFrame(subMode, tick, maxBrightness)
+                return
+            }
+            2 -> {
+                // 2. Magiczne przód (Forward smooth rainbow wave with bright surge)
+                val hue = (tick * 5f) % 360f
+                val pulse = 0.65 + 0.35 * sin(tick * 0.25)
+                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))
+                r = AndroidColor.red(rgb)
+                g = AndroidColor.green(rgb)
+                b = AndroidColor.blue(rgb)
+                bright = (maxBrightness * pulse).toInt().coerceIn(15, 100)
+            }
+            3 -> {
+                // 3. Magiczne tył (Reverse rainbow sweep from Violet -> Blue -> Green -> Red)
+                val hue = (360f - ((tick * 5f) % 360f)) % 360f
+                val pulse = 0.65 + 0.35 * sin(tick * 0.25 + 1.5)
+                val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))
+                r = AndroidColor.red(rgb)
+                g = AndroidColor.green(rgb)
+                b = AndroidColor.blue(rgb)
+                bright = (maxBrightness * pulse).toInt().coerceIn(15, 100)
+            }
+            4 -> {
+                // 4. Energia 7 kolorów (7-color energetic burst & crisp white sparkle surge)
+                val sevenColors = listOf(
+                    Triple(255, 0, 0),     // Red
+                    Triple(255, 140, 0),   // Orange
+                    Triple(255, 240, 0),   // Yellow
+                    Triple(0, 255, 50),    // Green
+                    Triple(0, 220, 255),   // Cyan
+                    Triple(30, 80, 255),   // Blue
+                    Triple(190, 0, 255)    // Magenta
+                )
+                val step = tick % 14
+                if (step % 2 == 1) {
+                    // Energetic white flash between color steps
+                    r = 255; g = 255; b = 255
+                    bright = maxBrightness
+                } else {
+                    val c = sevenColors[(step / 2) % sevenColors.size]
+                    r = c.first; g = c.second; b = c.third
+                    bright = maxBrightness
+                }
+            }
+            5 -> {
                 val hue = (tick * 4f) % 360f
                 val rgb = AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))
                 r = AndroidColor.red(rgb); g = AndroidColor.green(rgb); b = AndroidColor.blue(rgb)
             }
-            2 -> {
+            6 -> {
                 val wave = (sin(tick * 0.14) + 1.0) / 2.0
                 r = 20; g = 180; b = 255
                 bright = (10 + wave * (maxBrightness - 10)).toInt()
             }
-            3 -> {
+            7 -> {
                 val wave = (sin(tick * 0.12) + 1.0) / 2.0
                 r = (255 * (1.0 - wave)).toInt(); g = (220 * wave).toInt(); b = 255
             }
-            4 -> {
+            8 -> {
                 r = 255; g = Random.nextInt(55, 125); b = Random.nextInt(0, 12)
                 bright = (maxBrightness * Random.nextInt(65, 100) / 100).coerceIn(10, 100)
             }
-            5 -> {
+            9 -> {
                 val phase = tick % 6
                 if (phase == 0 || phase == 2) {
                     r = 255; g = 0; b = 0
@@ -508,31 +553,31 @@ class SurplifeBleManager private constructor(context: Context) {
                     r = 0; g = 0; b = 0; bright = 5
                 }
             }
-            6 -> {
+            10 -> {
                 val wave = (sin(tick * 0.1) + 1.0) / 2.0
                 r = 0; g = (90 + wave * 165).toInt(); b = 255
             }
-            7 -> {
+            11 -> {
                 val wave = (sin(tick * 0.09) + 1.0) / 2.0
                 r = (140 * wave).toInt(); g = (255 * (1.0 - wave * 0.7)).toInt(); b = (120 + 135 * wave).toInt()
             }
-            8 -> {
+            12 -> {
                 val wave = (sin(tick * 0.1) + 1.0) / 2.0
                 r = 255; g = (35 + wave * 130).toInt(); b = (10 * wave).toInt()
             }
-            9 -> {
+            13 -> {
                 if (tick % 2 == 0) {
                     r = 255; g = 255; b = 255
                 } else {
                     r = 10; g = 10; b = 20; bright = 5
                 }
             }
-            10 -> {
+            14 -> {
                 val wave = (sin(tick * 0.12) + 1.0) / 2.0
                 r = 10; g = 255; b = (40 + wave * 80).toInt()
                 bright = (20 + wave * (maxBrightness - 20)).toInt()
             }
-            11 -> {
+            15 -> {
                 when ((tick / 4) % 3) {
                     0 -> { r = 255; g = 0; b = 0 }
                     1 -> { r = 0; g = 255; b = 0 }
@@ -634,7 +679,7 @@ class SurplifeBleManager private constructor(context: Context) {
     ) {
         _isPowerOnState.value = true
         activeColorOrder = colorOrder
-        activeEffectId = effectId.coerceIn(1, 12)
+        activeEffectId = effectId.coerceIn(1, 16)
         activeEffectSpeed = speedPercent.coerceIn(1, 100)
         activeEffectBrightness = brightnessPercent.coerceIn(1, 100)
 

@@ -138,7 +138,7 @@ fun SurplifeControllerScreen() {
     var brightness by remember { mutableFloatStateOf(100f) }
 
     var selectedEffectId by remember { mutableIntStateOf(1) }
-    var effectSpeed by remember { mutableFloatStateOf(65f) }
+    var effectSpeed by remember { mutableFloatStateOf(32f) }
     var effectEngineMode by remember { mutableStateOf(SurplifeBleProtocol.EffectEngineMode.HYBRID) }
 
     var pixelCount by remember { mutableIntStateOf(initialConfig.pixelCount) }
@@ -466,9 +466,11 @@ fun SmartThingsWebhookTab(
         "Power ON" to "$baseUrl/on",
         "Power OFF" to "$baseUrl/off",
         "Toggle Power" to "$baseUrl/toggle",
+        "Automatyczne odtwarzanie" to "$baseUrl/effect?id=1&speed=32",
+        "Magiczne przód" to "$baseUrl/effect?id=2&speed=32",
+        "Magiczne tył" to "$baseUrl/effect?id=3&speed=32",
+        "Energia 7 kolorów" to "$baseUrl/effect?id=4&speed=32",
         "Warm White 100%" to "$baseUrl/color?r=255&g=175&b=80&brightness=100",
-        "Electric Blue" to "$baseUrl/color?hex=146EFF&brightness=100",
-        "Rainbow Effect" to "$baseUrl/effect?id=1&speed=70",
         "SmartThings JSON" to "$baseUrl/smartthings"
     )
 
@@ -1054,7 +1056,7 @@ fun SpiEffectsTab(
 
         item {
             Text(
-                "Tap an Effect to Start Animating",
+                "Podstawowe (Surplife Christmas Tree) & SPI Effects",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
@@ -1062,10 +1064,14 @@ fun SpiEffectsTab(
 
         items(SurplifeBleProtocol.BUILT_IN_EFFECTS) { effect ->
             val isSelected = effect.id == selectedEffectId && isEffectPlaying
+            val isPodstawowe = effect.category == "Podstawowe"
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isSelected) Color(0xFF1D4ED8)
-                    else MaterialTheme.colorScheme.surface
+                    containerColor = when {
+                        isSelected -> Color(0xFF1D4ED8)
+                        isPodstawowe -> Color(0xFF162238)
+                        else -> MaterialTheme.colorScheme.surface
+                    }
                 ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
@@ -1079,12 +1085,15 @@ fun SpiEffectsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(effect.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(effect.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             "Mode #${effect.id} • ${effect.category}",
                             fontSize = 12.sp,
-                            color = Color(0xFFCBD5E1)
+                            color = if (isPodstawowe) Color(0xFF38BDF8) else Color(0xFFCBD5E1)
                         )
                     }
                     Icon(

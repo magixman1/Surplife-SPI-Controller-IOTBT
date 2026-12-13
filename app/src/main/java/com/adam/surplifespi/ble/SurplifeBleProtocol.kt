@@ -10,12 +10,10 @@ import java.util.UUID
  */
 object SurplifeBleProtocol {
 
-    // Surplife / Zengge UUIDs
     val ZENGGE_SERVICE_UUID: UUID = UUID.fromString("0000ffff-0000-1000-8000-00805f9b34fb")
     val ZENGGE_WRITE_UUID: UUID = UUID.fromString("0000ff01-0000-1000-8000-00805f9b34fb")
     val ZENGGE_NOTIFY_UUID: UUID = UUID.fromString("0000ff02-0000-1000-8000-00805f9b34fb")
 
-    // MELK-OA10 / ELK-BLEDOM UUIDs
     val MELK_SERVICE_UUID: UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
     val MELK_WRITE_UUID: UUID = UUID.fromString("0000fff3-0000-1000-8000-00805f9b34fb")
     val MELK_NOTIFY_UUID: UUID = UUID.fromString("0000fff4-0000-1000-8000-00805f9b34fb")
@@ -57,22 +55,28 @@ object SurplifeBleProtocol {
     data class BuiltInEffect(
         val id: Int,
         val name: String,
-        val category: String
+        val category: String,
+        val hwSurplifeModeId: Int
     )
 
+    // Includes the 4 featured effects from Surplife "Podstawowe" (IDs 1..4) + 12 additional effects
     val BUILT_IN_EFFECTS = listOf(
-        BuiltInEffect(1, "Rainbow Spectrum Cycle", "Symphony"),
-        BuiltInEffect(2, "Breathing Pulse", "Calm"),
-        BuiltInEffect(3, "Cyberpunk Neon Fade", "Dynamic"),
-        BuiltInEffect(4, "Warm Candle / Fire Flicker", "Ambient"),
-        BuiltInEffect(5, "Police Red/Blue Strobe", "Party"),
-        BuiltInEffect(6, "Ocean Deep Wave", "Calm"),
-        BuiltInEffect(7, "Aurora Borealis", "Symphony"),
-        BuiltInEffect(8, "Sunset Horizon", "Ambient"),
-        BuiltInEffect(9, "Club Strobe Flash", "Party"),
-        BuiltInEffect(10, "Emerald Forest Pulse", "Calm"),
-        BuiltInEffect(11, "RGB Primary Jump", "Party"),
-        BuiltInEffect(12, "Pastel Dream Fade", "Symphony")
+        BuiltInEffect(1, "Automatyczne odtwarzanie (Auto Loop)", "Podstawowe", 0x01),
+        BuiltInEffect(2, "Magiczne przód (Magic Forward)", "Podstawowe", 0x02),
+        BuiltInEffect(3, "Magiczne tył (Magic Reverse)", "Podstawowe", 0x03),
+        BuiltInEffect(4, "Energia 7 kolorów (7-Color Energy)", "Podstawowe", 0x04),
+        BuiltInEffect(5, "Rainbow Spectrum Cycle", "Symphony", 0x05),
+        BuiltInEffect(6, "Breathing Pulse", "Calm", 0x06),
+        BuiltInEffect(7, "Cyberpunk Neon Fade", "Dynamic", 0x07),
+        BuiltInEffect(8, "Warm Candle / Fire Flicker", "Ambient", 0x08),
+        BuiltInEffect(9, "Police Red/Blue Strobe", "Party", 0x09),
+        BuiltInEffect(10, "Ocean Deep Wave", "Calm", 0x0A),
+        BuiltInEffect(11, "Aurora Borealis", "Symphony", 0x0B),
+        BuiltInEffect(12, "Sunset Horizon", "Ambient", 0x0C),
+        BuiltInEffect(13, "Club Strobe Flash", "Party", 0x0D),
+        BuiltInEffect(14, "Emerald Forest Pulse", "Calm", 0x0E),
+        BuiltInEffect(15, "RGB Primary Jump", "Party", 0x0F),
+        BuiltInEffect(16, "Pastel Dream Fade", "Symphony", 0x10)
     )
 
     private fun checksum(bytes: ByteArray): Byte {
@@ -151,8 +155,13 @@ object SurplifeBleProtocol {
     }
 
     fun buildMelkHardwareEffectPackets(effectId: Int, speedPercent: Int, brightnessPercent: Int): List<ByteArray> {
-        // ELK-BLEDOM built-in modes: 0x80 (Red) .. 0x87 (7-color jump), 0x88..0x95 (crossfade/strobe)
-        val melkModeByte = (0x86 + effectId.coerceIn(1, 15)).toByte()
+        val melkModeByte = when (effectId) {
+            1 -> 0x87.toByte() // 7-Color Auto Jump / Loop
+            2 -> 0x8B.toByte() // 7-Color Crossfade Forward
+            3 -> 0x8C.toByte() // RGBW Crossfade Reverse
+            4 -> 0x95.toByte() // 7-Color Energy Flash/Strobe
+            else -> (0x85 + effectId.coerceIn(1, 16)).toByte()
+        }
         val speedVal = speedPercent.coerceIn(0, 100).toByte()
         val modePkt = byteArrayOf(
             0x7E,
@@ -379,6 +388,9 @@ object SurplifeBleProtocol {
             return buildMelkHardwareEffectPackets(effectId, speedPercent, brightnessPercent)
         }
 
+        // Surplife "Podstawowe" hardware SPI symphony mode mapping:
+        // 1 = Auto Loop (0x00 / 0x01), 2 = Magic Forward (0x02), 3 = Magic Reverse (0x03), 4 = 7-Color Energy (0x04)
+        val hwMode = effectId.coerceIn(1, 255).toByte()
         val modeByte = (0x24 + effectId.coerceIn(1, 30)).toByte()
         val speedInv = (32 - ((speedPercent.coerceIn(1, 100) * 31) / 100)).coerceIn(1, 31).toByte()
         val speedPct = speedPercent.coerceIn(1, 100).toByte()
@@ -393,7 +405,7 @@ object SurplifeBleProtocol {
 
         val payload41 = byteArrayOf(
             0x41,
-            effectId.coerceIn(1, 100).toByte(),
+            hwMode,
             speedPct,
             brightPct,
             0x03,
@@ -406,7 +418,7 @@ object SurplifeBleProtocol {
         val payload5A = byteArrayOf(
             0x5A,
             0x00,
-            effectId.coerceIn(1, 255).toByte(),
+            hwMode,
             speedPct,
             brightPct,
             0x0F
